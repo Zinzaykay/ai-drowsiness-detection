@@ -1,11 +1,10 @@
 import cv2 as cv 
 import numpy as np 
-try:
-    from detection.face_detector import Face_Detector
-    from detection.feature_extractor import Ear
-except ImportError:
-    from face_detector import Face_Detector
-    from feature_extractor import Ear
+# === SỬA LẠI: Giữ nguyên import từ package detection, xóa fallback sai ===
+from detection.face_detector import Face_Detector
+from detection.feature_extractor.ear_extractor import Ear
+from detection.feature_extractor.mar_extractor import Mar 
+from detection.feature_extractor.head_pose_extractor import Head_Pose_Extractor
 import time
 
 class Camera:
@@ -14,6 +13,9 @@ class Camera:
         self.cap = None
 
         self.ear = Ear()
+        self.mar = Mar()
+        self.head_pose_extractor = Head_Pose_Extractor()
+    
         self.face_detector = Face_Detector()
         self.landmarker = None
 
@@ -113,6 +115,21 @@ class Camera:
         right_ear = self.ear.calculate_ear(self.face_detector.face_landmarks, self.ear.RIGHT_EYE)
         left_ear = self.ear.calculate_ear(self.face_detector.face_landmarks, self.ear.LEFT_EYE)
         return (right_ear + left_ear) / 2
+
+    def get_mar(self):
+        if self.face_detector.face_landmarks is None:
+            return None
+        mar = self.mar.calculate_mar(self.face_detector.face_landmarks)
+        return mar 
+
+    def get_yaw_pitch_roll(self,frame):
+        head_pose = self.head_pose_extractor.calculate_head_pose(
+            self.face_detector.face_landmarks,
+            frame.shape[1],
+            frame.shape[0]
+        )
+        return head_pose
+
 
 
 

@@ -1,5 +1,8 @@
+# === SỬA LẠI: Import tương đối Feature_Extractor từ package feature_extractor ===
+from .feature_extractor import Feature_Extractor
 import numpy as np
-class Ear : 
+
+class Ear(Feature_Extractor) : 
     def __init__(self) :
         # index của landmark quanh mắt phải và trái , sử dụng cho việc lấy tọa độ landmark 
         self.RIGHT_EYE = [
@@ -19,13 +22,6 @@ class Ear :
         374,  # P5
         373   # P6
             ]
-
-    def get_landmark_points(self,face_landmarks, indices):
-        return [
-            face_landmarks[i]
-            for i in indices
-        ]
-
     def calculate_ear(self,face_landmarks,RIGHT_OR_LEFT_EYE):
         # Danh sánh lưu tọa độ landmark của mỗi điểm quanh mắt 
         list_landmark_point_of_eye = self.get_landmark_points(face_landmarks, RIGHT_OR_LEFT_EYE)
@@ -56,4 +52,3 @@ class Ear :
         ear_distance = (A + B) / (2.0 * C)
 
         return ear_distance
-
