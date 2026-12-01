@@ -1,10 +1,8 @@
 import cv2 as cv 
 import numpy as np 
 import mediapipe as mp
-try:
-    from detection.feature_extractor import Ear
-except ImportError:
-    from feature_extractor import Ear
+# === SỬA LẠI: Import đúng class Ear từ ear_extractor (loại bỏ try/except trùng lặp) ===
+from detection.feature_extractor.ear_extractor import Ear
 import os
 
 current_dir = os.path.dirname(os.path.abspath(__file__))

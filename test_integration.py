@@ -19,7 +19,8 @@ try:
     from app.controller import AppController
     from detection.camera import Camera
     from detection.face_detector import Face_Detector
-    from detection.feature_extractor import Ear
+    # === SỬA LẠI: Import Ear từ ear_extractor theo kiến trúc mới ===
+    from detection.feature_extractor.ear_extractor import Ear
     from app import app_config
     print("  ✅ Tất cả import thành công")
 except Exception as e:
