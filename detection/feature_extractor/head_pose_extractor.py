@@ -48,6 +48,9 @@ class Head_Pose_Extractor(Feature_Extractor):
             for landmark in landmarks
         ], dtype=np.float64)
 
+        if frame_width <= 0 or frame_height <= 0 or not np.all(np.isfinite(image_points)):
+            return np.nan, np.nan, np.nan
+
         # 3. Tạo camera matrix
         focal_length = frame_width
 
@@ -61,13 +64,16 @@ class Head_Pose_Extractor(Feature_Extractor):
         dist_coeffs = np.zeros((4, 1))
 
         # 5. Tính rotation vector và translation vector
-        success, rotation_vector, translation_vector = cv.solvePnP(
-            self.model_points,
-            image_points,
-            camera_matrix,
-            dist_coeffs,
-            flags=cv.SOLVEPNP_ITERATIVE
-        )
+        try:
+            success, rotation_vector, translation_vector = cv.solvePnP(
+                self.model_points,
+                image_points,
+                camera_matrix,
+                dist_coeffs,
+                flags=cv.SOLVEPNP_ITERATIVE
+            )
+        except cv.error:
+            return np.nan, np.nan, np.nan
 
         if not success:
             return np.nan, np.nan, np.nan

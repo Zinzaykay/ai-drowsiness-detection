@@ -109,9 +109,12 @@ class AppController:
         """
         if self.is_camera_running:
             return
+        if self._camera_worker is not None and self._camera_worker.is_running():
+            return
 
-        # Tạo queue mới để tránh dữ liệu cũ từ session trước
+        # Tạo queue mới để tránh dữ liệu cũ từ session trước và reset buffer
         self._result_queue = queue.Queue(maxsize=CameraWorker.MAX_QUEUE_SIZE)
+        self._reset_feature_buffer()
 
         # Tạo và khởi chạy CameraWorker
         self._camera_worker = CameraWorker(
@@ -186,6 +189,7 @@ class AppController:
         if self._camera_worker is not None and not self._camera_worker.is_running():
             # Worker đã chết bất ngờ
             self.is_camera_running = False
+            self._reset_feature_buffer()
             if self.gui:
                 self.gui.set_camera_state(False)
                 self.gui.set_footer_status("● Trạng thái hệ thống: Camera đã dừng đột ngột")
@@ -531,8 +535,10 @@ class AppController:
         4. Đóng GUI an toàn.
         """
         # Dừng camera (bao gồm hủy polling + giải phóng worker)
-        if self.is_camera_running:
+        if self.is_camera_running or self._camera_worker is not None:
             self.stop_camera()
+        else:
+            self._cancel_polling()
 
         # Dừng âm thanh và giải phóng tài nguyên
         if self.alert_manager:
