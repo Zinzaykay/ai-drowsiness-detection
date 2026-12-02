@@ -9,12 +9,12 @@ class Head_Pose_Extractor(Feature_Extractor):
 
         # Index các landmark dùng để tính head pose
         self.head_pose_indices = [
-            1,      # Nose tip
-            152,    # Chin
-            33,     # Left eye
-            263,    # Right eye
-            61,     # Left mouth
-            291     # Right mouth
+            1,    # Nose tip
+            152,  # Chin
+            263,  # Left eye
+            33,   # Right eye
+            287,  # Left mouth
+            57    # Right mouth
         ]
 
         # Mô hình khuôn mặt 3D
@@ -33,111 +33,62 @@ class Head_Pose_Extractor(Feature_Extractor):
             face_landmarks,
             frame_width,
             frame_height
-    ):
+        ):
 
-        # 1. Lấy 6 landmark cần thiết
+        # 1. Lấy 6 landmark theo đúng thứ tự training
         landmarks = self.get_landmark_points(
             face_landmarks,
             self.head_pose_indices
         )
 
-        # 2. Chuyển landmark thành tọa độ 2D
+        # 2. Chuyển tọa độ landmark sang tọa độ pixel
         image_points = np.array([
-            (landmark.x, landmark.y)
+            (landmark.x * frame_width,
+            landmark.y * frame_height)
             for landmark in landmarks
         ], dtype=np.float64)
 
-        # 3. Chuyển tọa độ chuẩn hóa của MediaPipe
-        #    sang tọa độ pixel của frame
+        if frame_width <= 0 or frame_height <= 0 or not np.all(np.isfinite(image_points)):
+            return np.nan, np.nan, np.nan
 
-        image_points[:, 0] *= frame_width
-        image_points[:, 1] *= frame_height
-
-        # 4. Tạo camera matrix
-
+        # 3. Tạo camera matrix
         focal_length = frame_width
 
-        center = (
-            frame_width / 2,
-            frame_height / 2
-        )
-
         camera_matrix = np.array([
-            [focal_length, 0, center[0]],
-            [0, focal_length, center[1]],
+            [focal_length, 0, frame_width / 2],
+            [0, focal_length, frame_height / 2],
             [0, 0, 1]
         ], dtype=np.float64)
 
-        # 5. Hệ số distortion
+        # 4. Distortion coefficients
         dist_coeffs = np.zeros((4, 1))
 
-        # 6. Tính rotation và translation
-        success, rotation_vector, translation_vector = cv.solvePnP(
-            self.model_points,
-            image_points,
-            camera_matrix,
-            dist_coeffs
-        )
+        # 5. Tính rotation vector và translation vector
+        try:
+            success, rotation_vector, translation_vector = cv.solvePnP(
+                self.model_points,
+                image_points,
+                camera_matrix,
+                dist_coeffs,
+                flags=cv.SOLVEPNP_ITERATIVE
+            )
+        except cv.error:
+            return np.nan, np.nan, np.nan
 
         if not success:
-            return None
+            return np.nan, np.nan, np.nan
 
-        # 7. Chuyển rotation vector thành rotation matrix
+        # 6. Chuyển rotation vector thành rotation matrix
+        rotation_matrix, _ = cv.Rodrigues(rotation_vector)
 
-        rotation_matrix, _ = cv.Rodrigues(
-            rotation_vector
-        )
+        # 7. Phân rã Rotation Matrix thành Euler angles
+        angles, _, _, _, _, _ = cv.RQDecomp3x3(rotation_matrix)
 
-        # 8. Tính Euler angles
+        pitch = angles[0]
+        yaw = angles[1]
+        roll = angles[2]
 
-        yaw, pitch, roll = self._calculate_euler_angles(
-            rotation_matrix
-        )
+        # 8. Chuẩn hóa Roll giống quá trình training
+        roll = roll % 360.0
 
-        return yaw, pitch, roll
-
-    def _calculate_euler_angles(self, rotation_matrix):
-
-        sy = np.sqrt(
-            rotation_matrix[0, 0] ** 2 +
-            rotation_matrix[1, 0] ** 2
-        )
-
-        singular = sy < 1e-6
-
-        if not singular:
-
-            x = np.arctan2(
-                rotation_matrix[2, 1],
-                rotation_matrix[2, 2]
-            )
-
-            y = np.arctan2(
-                -rotation_matrix[2, 0],
-                sy
-            )
-
-            z = np.arctan2(
-                rotation_matrix[1, 0],
-                rotation_matrix[0, 0]
-            )
-
-        else:
-
-            x = np.arctan2(
-                -rotation_matrix[1, 2],
-                rotation_matrix[1, 1]
-            )
-
-            y = np.arctan2(
-                -rotation_matrix[2, 0],
-                sy
-            )
-
-            z = 0
-
-        pitch = np.degrees(x)
-        yaw = np.degrees(y)
-        roll = np.degrees(z)
-
-        return yaw, pitch, roll
+        return pitch, yaw, roll

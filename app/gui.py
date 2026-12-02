@@ -184,7 +184,6 @@ class DrowsinessGUI(ctk.CTk):
 
         # Thêm 2 bản ghi log ban đầu tượng trưng
         self.history_panel.add_log("ALERT", "Hệ thống AI đã khởi tạo thành công. Sẵn sàng giám sát.")
-        self.history_panel.add_log("WARNING", "Phát hiện chớp mắt dài hơn bình thường (EAR = 0.23).")
 
     def _create_footer(self):
         """Tạo thanh thông báo trạng thái dưới cùng."""
@@ -226,9 +225,32 @@ class DrowsinessGUI(ctk.CTk):
         """Cập nhật thông tin thẻ trạng thái."""
         self.status_panel.update_status(status_type, status_text, advice_text)
 
-    def update_metrics(self, ear=None, mar=None, ear_color=None, mar_color=None):
-        """Cập nhật chỉ số EAR và MAR."""
-        self.metrics_panel.update_metrics(ear=ear, mar=mar, ear_color=ear_color, mar_color=mar_color)
+    def update_metrics(
+        self,
+        ear=None,
+        mar=None,
+        ear_color=None,
+        mar_color=None,
+        pitch=None,
+        yaw=None,
+        roll=None,
+        pitch_color=None,
+        yaw_color=None,
+        roll_color=None,
+    ):
+        """Cập nhật các chỉ số EAR, MAR, Pitch, Yaw, Roll."""
+        self.metrics_panel.update_metrics(
+            ear=ear,
+            mar=mar,
+            ear_color=ear_color,
+            mar_color=mar_color,
+            pitch=pitch,
+            yaw=yaw,
+            roll=roll,
+            pitch_color=pitch_color,
+            yaw_color=yaw_color,
+            roll_color=roll_color,
+        )
 
     def add_alert_log(self, level, message, timestamp=None):
         """Thêm một dòng nhật ký vào lịch sử cảnh báo."""

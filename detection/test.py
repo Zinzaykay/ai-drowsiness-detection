@@ -15,7 +15,7 @@ while True:
     frame = camera.get_processed_frame()
     ear = camera.get_ear()
     mar = camera.get_mar()
-    yaw,pitch,roll = camera.get_yaw_pitch_roll(frame)
+    pitch,yaw,roll = camera.get_yaw_pitch_roll(frame)
     print(f"Yaw = {yaw}")
     print(f"Pitch = {pitch}")
     print(f"Roll = {roll}")

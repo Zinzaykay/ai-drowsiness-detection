@@ -7,46 +7,52 @@ import numpy as np
 class Mar(Feature_Extractor):
     def __init__(self):
         # index các điểm landmark quanh miệng dùng để tính 
-        self.MOUTH = [61, 291, 13, 14]
-    def calculate_mar(self,face_landmarks):
-        # Lấy tọa độ các landmark
+        self.MOUTH =  [
+            78,
+            81,
+            13,
+            311,
+            308,
+            402,
+            14,
+            178
+        ]
+
+        
+    def calculate_mar(self, face_landmarks):
+        # 1. Lấy 8 landmark quanh miệng
         mouth_points = self.get_landmark_points(
             face_landmarks,
             self.MOUTH
         )
 
-        # Lấy tọa độ (x, y)
-        left_corner = np.array([
-            mouth_points[0].x,
-            mouth_points[0].y
+        # 2. Chuyển landmark thành tọa độ (x, y)
+        pts = np.array([
+            [point.x, point.y]
+            for point in mouth_points
         ])
 
-        right_corner = np.array([
-            mouth_points[1].x,
-            mouth_points[1].y
-        ])
+        # 3. Kiểm tra tọa độ landmark có hợp lệ không
+        if not np.all(np.isfinite(pts)):
+            return np.nan
 
-        upper_lip = np.array([
-            mouth_points[2].x,
-            mouth_points[2].y
-        ])
+        # 4. Tính 3 khoảng cách dọc
+        v1 = np.linalg.norm(pts[1] - pts[7])
+        v2 = np.linalg.norm(pts[2] - pts[6])
+        v3 = np.linalg.norm(pts[3] - pts[5])
 
-        lower_lip = np.array([
-            mouth_points[3].x,
-            mouth_points[3].y
-        ])
+        # 5. Tính khoảng cách ngang
+        h = np.linalg.norm(pts[0] - pts[4])
 
-        # Khoảng cách dọc giữa môi trên và môi dưới
-        vertical_distance = np.linalg.norm(
-            upper_lip - lower_lip
-        )
+        # 6. Kiểm tra mẫu số
+        if not np.isfinite(h) or h <= 1e-6:
+            return np.nan
 
-        # Khoảng cách ngang giữa hai khóe miệng
-        horizontal_distance = np.linalg.norm(
-            left_corner - right_corner
-        )
+        # 7. Kiểm tra các khoảng cách dọc
+        if not np.all(np.isfinite([v1, v2, v3])):
+            return np.nan
 
-        # MAR
-        mar = vertical_distance / horizontal_distance
+        # 8. Công thức MAR giống training
+        mar = (v1 + v2 + v3) / (3.0 * h + 1e-6)
 
         return mar

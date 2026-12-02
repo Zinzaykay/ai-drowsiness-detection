@@ -123,6 +123,8 @@ class Camera:
         return mar 
 
     def get_yaw_pitch_roll(self,frame):
+        if self.face_detector.face_landmarks is None:
+            return None
         head_pose = self.head_pose_extractor.calculate_head_pose(
             self.face_detector.face_landmarks,
             frame.shape[1],
