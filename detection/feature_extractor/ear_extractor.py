@@ -5,50 +5,42 @@ import numpy as np
 class Ear(Feature_Extractor) : 
     def __init__(self) :
         # index của landmark quanh mắt phải và trái , sử dụng cho việc lấy tọa độ landmark 
-        self.RIGHT_EYE = [
-        33,   # P1 - khóe mắt
-        159,  # P2 - phía trên
-        158,  # P3 - phía trên
-        133,  # P4 - khóe mắt
-        145,  # P5 - phía dưới
-        144   # P6 - phía dưới
-            ]
+        self.RIGHT_EYE = [33, 160, 158, 133, 153, 144]
 
-        self.LEFT_EYE = [
-        362,  # P1
-        386,  # P2
-        385,  # P3
-        263,  # P4
-        374,  # P5
-        373   # P6
-            ]
-    def calculate_ear(self,face_landmarks,RIGHT_OR_LEFT_EYE):
-        # Danh sánh lưu tọa độ landmark của mỗi điểm quanh mắt 
-        list_landmark_point_of_eye = self.get_landmark_points(face_landmarks, RIGHT_OR_LEFT_EYE)
+        self.LEFT_EYE = [362, 385, 387, 263, 373, 380]
 
-        # Tính khoảng cách giữa các điểm landmark
-        A = np.linalg.norm(
-            np.array([list_landmark_point_of_eye[1].x,
-                  list_landmark_point_of_eye[1].y]) -
-            np.array([list_landmark_point_of_eye[5].x,
-                  list_landmark_point_of_eye[5].y])
+    def calculate_ear(self, face_landmarks, RIGHT_OR_LEFT_EYE):
+        # Lấy 6 landmark quanh mắt
+        list_landmark_point_of_eye = self.get_landmark_points(
+            face_landmarks,
+            RIGHT_OR_LEFT_EYE
         )
 
-        B = np.linalg.norm(
-            np.array([list_landmark_point_of_eye[2].x,
-                  list_landmark_point_of_eye[2].y]) -
-            np.array([list_landmark_point_of_eye[4].x,
-                  list_landmark_point_of_eye[4].y])
-        )
+        # Chuyển 6 landmark thành tọa độ (x, y)
+        pts = np.array([
+            [point.x, point.y]
+            for point in list_landmark_point_of_eye
+        ])
 
-        C = np.linalg.norm(
-            np.array([list_landmark_point_of_eye[0].x,
-                  list_landmark_point_of_eye[0].y]) -
-            np.array([list_landmark_point_of_eye[3].x,
-                  list_landmark_point_of_eye[3].y])
-        )
+        # Kiểm tra tọa độ đầu vào
+        if not np.all(np.isfinite(pts)):
+            return np.nan   
 
-        # Công thức EAR
-        ear_distance = (A + B) / (2.0 * C)
 
-        return ear_distance
+        # Khoảng cách giữa P2 - P6
+        v1 = np.linalg.norm(pts[1] - pts[5])
+
+        # Khoảng cách giữa P3 - P5
+        v2 = np.linalg.norm(pts[2] - pts[4])
+
+        # Khoảng cách giữa P1 - P4
+        h = np.linalg.norm(pts[0] - pts[3])
+
+        # Kiểm tra mẫu số
+        if not np.isfinite(h) or h <= 1e-6:
+            return np.nan
+
+        # Công thức EAR giống hệt code training
+        ear = (v1 + v2) / (2.0 * h + 1e-6)
+
+        return ear
