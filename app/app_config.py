@@ -19,6 +19,7 @@ SOUND_DIR = ASSETS_DIR / "sound"
 
 # Đường dẫn file model & âm thanh cảnh báo
 DROWSINESS_MODEL_PATH = MODELS_DIR / "drowsiness_detector.pkl"
+RF_MODEL_PATH = BASE_DIR / "ai" / "model" / "drowsiness_rf.joblib"
 SHAPE_PREDICTOR_PATH = MODELS_DIR / "shape_predictor_68_face_landmarks.dat"
 ALERT_SOUND_PATH = SOUND_DIR / "alarm.wav"
 
