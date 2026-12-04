@@ -229,3 +229,7 @@ scratch/
 # model đã train
 *.joblib
 ai/model/
+
+# Session logs CSV (giữ lại logs/README.md để hướng dẫn nhóm)
+logs/*
+!logs/README.md

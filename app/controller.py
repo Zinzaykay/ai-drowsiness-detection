@@ -1,7 +1,8 @@
 """
 Controller Module - AI Drowsiness Detection System.
 Đóng vai trò điều phối trung tâm (MVC):
-Kết nối giữa Giao diện người dùng (GUI) và các module xử lý (CameraWorker, Detection).
+Kết nối giữa Giao diện người dùng (GUI) và các module xử lý
+(CameraWorker, DrowsinessPredictor, DrowsinessStateMachine, AlertManager, SessionCSVLogger).
 """
 
 import math
@@ -13,33 +14,44 @@ from typing import Optional
 
 from ai.dataset import REAL_FEATURE_COLUMNS
 from ai.predict import DrowsinessPredictor
-from app import app_config
-from app.workers.camera_worker import CameraWorker
 from alert.alert_manager import AlertManager
+from app import app_config
+from app.state_machine import DrowsinessStateMachine
+from app.workers.camera_worker import CameraWorker
+from utils.logger import SessionCSVLogger
 
 
 class AppController:
     """
     Lớp điều khiển trung tâm của ứng dụng.
-    Quản lý trạng thái, điều phối dữ liệu giữa GUI và CameraWorker.
+    Quản lý trạng thái, điều phối dữ liệu giữa GUI, AI Predictor,
+    State Machine 3 cấp độ, AlertManager và SessionCSVLogger.
     """
 
     # Chu kỳ polling queue (ms) – cân bằng giữa độ mượt GUI và tải CPU
     POLL_INTERVAL_MS = 30
 
-    def __init__(self, gui=None, model_path=None):
+    def __init__(self, gui=None, model_path=None, sessions_dir=None):
         """
         Khởi tạo Controller.
         :param gui: Thể hiện của lớp DrowsinessGUI.
         :param model_path: Đường dẫn file model Random Forest (.joblib). Mặc định lấy từ app_config.RF_MODEL_PATH.
+        :param sessions_dir: Thư mục lưu log CSV phiên chạy camera. Mặc định lấy từ app_config.SESSION_LOGS_DIR.
         """
         self.gui = gui
 
         # Trạng thái camera và hệ thống
         self.is_camera_running = False
         self.current_status = "ALERT"
+        self.last_drowsy_score: Optional[float] = None
+        self.last_model_label: Optional[str] = None
+        self.event_label: str = app_config.DEFAULT_EVENT_LABEL
 
-        # Quản lý cơ chế chống spam log (Anti-Spam & Cooldown)
+        # Theo dõi chuyển trạng thái phát hiện mặt/đặc trưng để tránh spam CSV khi mất mặt
+        self._last_face_detected: Optional[bool] = None
+        self._last_features_valid: Optional[bool] = None
+
+        # Quản lý cơ chế chống spam log GUI (Anti-Spam & Cooldown)
         self.last_logged_status = None
         self.last_alert_time = 0.0
         self.alert_cooldown = 5.0
@@ -57,8 +69,10 @@ class AppController:
         self._feature_buffer: deque = deque(maxlen=30)
         self._init_predictor()
 
-        # Khởi tạo AlertManager để quản lý âm thanh cảnh báo
+        # Khởi tạo State Machine 3 cấp độ, AlertManager và SessionCSVLogger
+        self.state_machine = DrowsinessStateMachine()
         self.alert_manager = AlertManager()
+        self.session_logger = SessionCSVLogger(sessions_dir=sessions_dir)
 
     def _init_predictor(self):
         """Nạp DrowsinessPredictor an toàn; không làm crash App nếu lỗi."""
@@ -88,6 +102,17 @@ class AppController:
         if self.gui and self.predictor_error:
             self.gui.add_alert_log(level="WARNING", message=self.predictor_error)
 
+    def set_event_label(self, label: str):
+        """
+        Cập nhật nhãn tình huống kiểm thử (chỉ phục vụ ghi nhận vào log CSV,
+        không can thiệp vào kết quả dự đoán hoặc cảnh báo của model).
+        """
+        cleaned = str(label).strip().upper()
+        if cleaned in app_config.EVENT_LABELS:
+            self.event_label = cleaned
+        else:
+            self.event_label = app_config.DEFAULT_EVENT_LABEL
+
     # ==========================================================================
     # QUẢN LÝ CAMERA (CAMERA CONTROLS)
     # ==========================================================================
@@ -100,21 +125,43 @@ class AppController:
 
     def start_camera(self):
         """
-        Khởi động CameraWorker trên background thread.
-        1. Kiểm tra camera đã chạy chưa.
-        2. Tạo CameraWorker mới với queue.
-        3. Khởi chạy worker thread.
-        4. Bắt đầu polling queue bằng gui.after().
-        5. Cập nhật trạng thái GUI.
+        Khởi động CameraWorker trên background thread và mở phiên ghi log CSV mới.
         """
         if self.is_camera_running:
             return
         if self._camera_worker is not None and self._camera_worker.is_running():
             return
 
-        # Tạo queue mới để tránh dữ liệu cũ từ session trước và reset buffer
+        # Đồng bộ nhãn kiểm thử đang chọn trên GUI (nếu có)
+        if self.gui and hasattr(self.gui, "get_event_label"):
+            selected_label = self.gui.get_event_label()
+            if isinstance(selected_label, str) and selected_label in app_config.EVENT_LABELS:
+                self.event_label = selected_label
+
+        # Tạo queue mới và reset buffer, state machine, alert manager cho phiên mới
         self._result_queue = queue.Queue(maxsize=CameraWorker.MAX_QUEUE_SIZE)
         self._reset_feature_buffer()
+        self.state_machine.reset()
+        if self.alert_manager:
+            self.alert_manager.reset()
+
+        self.current_status = "ALERT"
+        self.last_drowsy_score = None
+        self.last_model_label = None
+        self._last_face_detected = None
+        self._last_features_valid = None
+        self.last_logged_status = None
+
+        # Mở file CSV mới cho phiên chạy camera
+        log_path = None
+        try:
+            log_path = self.session_logger.start_session()
+        except Exception as exc:
+            if self.gui:
+                self.gui.add_alert_log(
+                    level="WARNING",
+                    message=f"Không thể khởi tạo file log CSV: {exc}",
+                )
 
         # Tạo và khởi chạy CameraWorker
         self._camera_worker = CameraWorker(
@@ -127,10 +174,19 @@ class AppController:
 
         if self.gui:
             self.gui.set_camera_state(True)
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
+            if hasattr(self.gui, "set_csv_log_status"):
+                csv_text = f"CSV Log: {log_path.name}" if log_path else "CSV Log: Lỗi tạo file"
+                self.gui.set_csv_log_status(csv_text)
             self.gui.set_footer_status("● Trạng thái hệ thống: Camera đang hoạt động")
             self.gui.add_alert_log(
                 level="ALERT",
-                message="Đã khởi động camera giám sát.",
+                message=(
+                    f"Đã khởi động camera giám sát (Log: {log_path.name})."
+                    if log_path
+                    else "Đã khởi động camera giám sát."
+                ),
             )
 
         # Bắt đầu polling queue trên Main Thread
@@ -138,28 +194,48 @@ class AppController:
 
     def stop_camera(self):
         """
-        Dừng CameraWorker và giải phóng tài nguyên.
-        1. Hủy polling callback.
-        2. Gửi tín hiệu dừng tới CameraWorker.
-        3. Cập nhật GUI về trạng thái camera tắt.
+        Dừng CameraWorker, dừng âm thanh đang phát, đóng file CSV an toàn
+        và giải phóng tài nguyên.
         """
         # Hủy polling trước
         self._cancel_polling()
 
         self.is_camera_running = False
         self._reset_feature_buffer()
+        self.state_machine.reset()
+        self.current_status = "ALERT"
+        self.last_drowsy_score = None
+        self.last_model_label = None
+        self._last_face_detected = None
+        self._last_features_valid = None
+        self.last_logged_status = None
+
+        # Dừng âm thanh cảnh báo đang phát (nếu có) khi người dùng tắt camera
+        if self.alert_manager:
+            self.alert_manager.reset()
 
         # Dừng worker (daemon thread, timeout ngắn để không block GUI)
         if self._camera_worker is not None:
             self._camera_worker.stop(timeout=1.0)
             self._camera_worker = None
 
+        # Flush và đóng file CSV phiên hiện tại
+        closed_log_path = self.session_logger.stop_session(timeout=2.0)
+
         if self.gui:
             self.gui.set_camera_state(False)
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
+            if hasattr(self.gui, "set_csv_log_status"):
+                self.gui.set_csv_log_status("CSV Log: Chưa ghi")
             self.gui.set_footer_status("● Trạng thái hệ thống: Sẵn sàng | Camera đang tắt")
             self.gui.add_alert_log(
                 level="ALERT",
-                message="Đã dừng camera giám sát.",
+                message=(
+                    f"Đã dừng camera và lưu log: {closed_log_path.name}."
+                    if closed_log_path
+                    else "Đã dừng camera giám sát."
+                ),
             )
 
     # ==========================================================================
@@ -185,13 +261,24 @@ class AppController:
         if latest_result is not None:
             self.process_frame(latest_result)
 
-        # Kiểm tra worker còn sống không (phát hiện crash bất ngờ)
-        if self._camera_worker is not None and not self._camera_worker.is_running():
-            # Worker đã chết bất ngờ
+        # Kiểm tra worker còn sống không (phát hiện crash/ngắt bất ngờ)
+        if self.is_camera_running and self._camera_worker is not None and not self._camera_worker.is_running():
             self.is_camera_running = False
             self._reset_feature_buffer()
+            self.state_machine.reset()
+            self.current_status = "ALERT"
+            self.last_drowsy_score = None
+            self.last_model_label = None
+            if self.alert_manager:
+                self.alert_manager.reset()
+            self.session_logger.stop_session(timeout=2.0)
+
             if self.gui:
                 self.gui.set_camera_state(False)
+                if hasattr(self.gui, "update_drowsiness_score"):
+                    self.gui.update_drowsiness_score(score=None, model_label=None)
+                if hasattr(self.gui, "set_csv_log_status"):
+                    self.gui.set_csv_log_status("CSV Log: Chưa ghi")
                 self.gui.set_footer_status("● Trạng thái hệ thống: Camera đã dừng đột ngột")
                 self.gui.add_alert_log(
                     level="WARNING",
@@ -230,6 +317,15 @@ class AppController:
             "roll_color": "#10b981" if roll is not None else None,
         }
 
+    def _get_score_color(self, score: float) -> str:
+        """Xác định màu cho Drowsiness Score dựa trên ngưỡng State Machine."""
+        cfg = app_config.STATE_MACHINE_CONFIG
+        if score >= cfg["DROWSY_ENTER_THRESHOLD"]:
+            return "#ef4444"
+        if score >= cfg["WARNING_ENTER_THRESHOLD"]:
+            return "#f59e0b"
+        return "#10b981"
+
     def _extract_valid_features(self, result: dict) -> Optional[list]:
         """
         Trích xuất đúng 5 đặc trưng theo thứ tự REAL_FEATURE_COLUMNS từ result.
@@ -265,12 +361,43 @@ class AppController:
             self.last_logged_status = status_level
             self.last_alert_time = now
 
-    def _predict_and_handle(self, ear_text: str):
+    def _log_csv_if_active(
+        self,
+        drowsy_score: Optional[float] = None,
+        predicted_label: Optional[str] = None,
+        ear: Optional[float] = None,
+        mar: Optional[float] = None,
+        pitch: Optional[float] = None,
+        yaw: Optional[float] = None,
+        roll: Optional[float] = None,
+        current_state: Optional[str] = None,
+        face_detected: bool = False,
+    ) -> None:
+        """Ghi 1 bản ghi vào SessionCSVLogger nếu phiên ghi log đang hoạt động."""
+        if self.session_logger and self.session_logger.is_active:
+            self.session_logger.log_record(
+                drowsy_score=drowsy_score,
+                predicted_label=predicted_label,
+                ear=ear,
+                mar=mar,
+                pitch=pitch,
+                yaw=yaw,
+                roll=roll,
+                current_state=current_state or self.current_status,
+                event_label=self.event_label,
+                face_detected=face_detected,
+            )
+
+    def _predict_and_handle(self, ear_text: str, raw_metrics: Optional[dict] = None):
         """
         Chạy DrowsinessPredictor khi rolling buffer đã đủ window_size frame,
-        cập nhật GUI và điều phối AlertManager.
+        cập nhật State Machine 3 cấp độ, GUI, AlertManager và ghi log CSV.
         """
+        metrics = raw_metrics or {}
+
         if self.predictor is None:
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
             self.gui.update_status(
                 status_type="WARNING",
                 status_text="AI chưa khả dụng – Chỉ hiển thị chỉ số",
@@ -280,6 +407,8 @@ class AppController:
 
         required = self._feature_buffer.maxlen or int(getattr(self.predictor, "window_size", 30))
         if len(self._feature_buffer) < required:
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
             self.gui.update_status(
                 status_type="ALERT",
                 status_text="Đang giám sát – Thu thập dữ liệu AI",
@@ -290,6 +419,9 @@ class AppController:
         try:
             label, probability = self.predictor.predict(list(self._feature_buffer))
         except Exception as exc:
+            self.state_machine.pause_timers()
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
             self.gui.update_status(
                 status_type="WARNING",
                 status_text="Lỗi dự đoán AI",
@@ -298,26 +430,86 @@ class AppController:
             self._log_status_with_cooldown("WARNING", f"Lỗi dự đoán AI: {exc}")
             return
 
-        status = "DROWSY" if int(label) == 1 else "ALERT"
-        self.current_status = status
-        prob_pct = probability * 100.0
+        drowsy_score = max(0.0, min(1.0, float(probability)))
+        model_label = "DROWSY" if int(label) == 1 else "ALERT"
 
-        if status == "DROWSY":
+        # Cập nhật State Machine 3 cấp độ (dựa trên score + thời gian thực + hysteresis)
+        state = self.state_machine.update(drowsy_score)
+        self.current_status = state
+        self.last_drowsy_score = drowsy_score
+        self.last_model_label = model_label
+
+        score_pct = drowsy_score * 100.0
+        score_color = self._get_score_color(drowsy_score)
+
+        # Cập nhật Drowsiness Score realtime & nhãn dự đoán model trên GUI
+        if hasattr(self.gui, "update_drowsiness_score"):
+            self.gui.update_drowsiness_score(
+                score=drowsy_score,
+                model_label=model_label,
+                color=score_color,
+            )
+
+        if state == "DROWSY":
             status_text = "CẢNH BÁO: PHÁT HIỆN BUỒN NGỦ!"
-            advice_text = f"Xác suất DROWSY: {prob_pct:.1f}% ({probability:.3f}) | Hãy tập trung hoặc dừng xe nghỉ ngơi!"
+            advice_text = (
+                f"Drowsiness Score (RF): {score_pct:.1f}% ({drowsy_score:.3f}) | "
+                f"Nhãn model: {model_label} | Hãy tập trung hoặc dừng xe nghỉ ngơi!"
+            )
+        elif state == "WARNING":
+            status_text = "CẢNH BÁO SỚM: CÓ DẤU HIỆU BUỒN NGỦ"
+            advice_text = (
+                f"Drowsiness Score (RF): {score_pct:.1f}% ({drowsy_score:.3f}) | "
+                f"Nhãn model: {model_label} | Chú ý giữ tỉnh táo và quan sát đường!"
+            )
         else:
             status_text = "Tỉnh táo – Đang giám sát AI"
-            advice_text = f"Xác suất DROWSY: {prob_pct:.1f}% ({probability:.3f}) | Trạng thái bình thường."
+            advice_text = (
+                f"Drowsiness Score (RF): {score_pct:.1f}% ({drowsy_score:.3f}) | "
+                f"Nhãn model: {model_label} | Trạng thái bình thường."
+            )
 
         self.gui.update_status(
-            status_type=status,
+            status_type=state,
             status_text=status_text,
             advice_text=advice_text,
         )
-        self._log_status_with_cooldown(status, f"{status_text} (DROWSY={prob_pct:.1f}%)")
 
+        # Ghi nhận sự kiện chuyển trạng thái lên HistoryPanel (luôn ghi khi chuyển trạng thái)
+        transition = self.state_machine.last_transition
+        if transition is not None:
+            prev_state, next_state = transition
+            self.gui.add_alert_log(
+                level=next_state,
+                message=(
+                    f"Chuyển trạng thái {prev_state} → {next_state} "
+                    f"(RF Score={score_pct:.1f}%, Model={model_label})"
+                ),
+            )
+            self.last_logged_status = next_state
+            self.last_alert_time = time.time()
+        else:
+            self._log_status_with_cooldown(
+                state,
+                f"{status_text} (RF Score={score_pct:.1f}%, Model={model_label})",
+            )
+
+        # Điều phối âm thanh theo quy tắc chuyển trạng thái 3 cấp độ
         if self.alert_manager:
-            self.alert_manager.handle_status(status)
+            self.alert_manager.handle_status(state)
+
+        # Ghi log CSV cho mỗi lần model đưa ra dự đoán
+        self._log_csv_if_active(
+            drowsy_score=drowsy_score,
+            predicted_label=model_label,
+            ear=metrics.get("ear"),
+            mar=metrics.get("mar"),
+            pitch=metrics.get("pitch"),
+            yaw=metrics.get("yaw"),
+            roll=metrics.get("roll"),
+            current_state=state,
+            face_detected=True,
+        )
 
     def process_frame(self, result: dict):
         """
@@ -334,6 +526,10 @@ class AppController:
         if error is not None:
             self.gui.set_footer_status(f"● Lỗi: {error}")
             self.gui.add_alert_log(level="WARNING", message=str(error))
+            self._log_csv_if_active(
+                current_state=self.current_status,
+                face_detected=False,
+            )
             # Nếu không có frame → dừng camera
             if result.get("frame") is None:
                 self.stop_camera()
@@ -375,6 +571,24 @@ class AppController:
             if valid_features is None:
                 # Thiếu đặc trưng hoặc có NaN/Inf → xóa buffer để tránh ghép cửa sổ gián đoạn
                 self._reset_feature_buffer()
+                self.state_machine.pause_timers()
+                if hasattr(self.gui, "update_drowsiness_score"):
+                    self.gui.update_drowsiness_score(score=None, model_label=None)
+
+                # Chỉ ghi 1 bản ghi chuyển trạng thái thiếu dữ liệu hợp lệ (tránh spam mỗi frame)
+                if self._last_features_valid is not False or self._last_face_detected is not True:
+                    self._log_csv_if_active(
+                        ear=ear,
+                        mar=mar,
+                        pitch=pitch,
+                        yaw=yaw,
+                        roll=roll,
+                        current_state=self.current_status,
+                        face_detected=True,
+                    )
+                self._last_face_detected = True
+                self._last_features_valid = False
+
                 if self.predictor is None:
                     self.gui.update_status(
                         status_type="WARNING",
@@ -389,11 +603,26 @@ class AppController:
                     )
                 return
 
+            self._last_face_detected = True
+            self._last_features_valid = True
             self._feature_buffer.append(valid_features)
-            self._predict_and_handle(ear_text)
+            self._predict_and_handle(
+                ear_text,
+                raw_metrics={
+                    "ear": ear,
+                    "mar": mar,
+                    "pitch": pitch,
+                    "yaw": yaw,
+                    "roll": roll,
+                },
+            )
         else:
-            # Không có khuôn mặt → xóa buffer và reset cả 5 chỉ số về N/A
+            # Không có khuôn mặt → xóa buffer, tạm dừng bộ đếm chuyển mức và reset chỉ số
             self._reset_feature_buffer()
+            self.state_machine.pause_timers()
+            if hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=None, model_label=None)
+
             self.gui.update_metrics(
                 ear=None,
                 mar=None,
@@ -411,6 +640,15 @@ class AppController:
                 status_text="Không phát hiện khuôn mặt",
                 advice_text="Đảm bảo khuôn mặt nằm trong khung hình camera và đủ ánh sáng.",
             )
+
+            # Ghi nhận 1 bản ghi khi chuyển sang trạng thái mất khuôn mặt
+            if self._last_face_detected is not False:
+                self._log_csv_if_active(
+                    current_state=self.current_status,
+                    face_detected=False,
+                )
+            self._last_face_detected = False
+            self._last_features_valid = None
 
     # ==========================================================================
     # CẬP NHẬT TRẠNG THÁI & CHỈ SỐ AI
@@ -477,6 +715,8 @@ class AppController:
         status_level = status_level.upper()
 
         if status_level == "ALERT":
+            if self.gui and hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=0.12, model_label="ALERT", color="#10b981")
             self.update_driver_status(
                 status_level="ALERT",
                 status_text="Bình thường - Đang tập trung",
@@ -488,6 +728,8 @@ class AppController:
                 roll=0.5,
             )
         elif status_level == "WARNING":
+            if self.gui and hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=0.55, model_label="DROWSY", color="#f59e0b")
             self.update_driver_status(
                 status_level="WARNING",
                 status_text="Có dấu hiệu mệt mỏi / Mất tập trung",
@@ -499,6 +741,8 @@ class AppController:
                 roll=6.0,
             )
         elif status_level == "DROWSY":
+            if self.gui and hasattr(self.gui, "update_drowsiness_score"):
+                self.gui.update_drowsiness_score(score=0.88, model_label="DROWSY", color="#ef4444")
             self.update_driver_status(
                 status_level="DROWSY",
                 status_text="CỰC KỲ NGUY HIỂM - ĐANG NGỦ GẬT!",
@@ -529,16 +773,17 @@ class AppController:
     def on_closing(self):
         """
         Xử lý dọn dẹp khi người dùng đóng ứng dụng:
-        1. Dừng camera worker và giải phóng tài nguyên.
+        1. Dừng camera worker, đóng log CSV và giải phóng tài nguyên.
         2. Dừng âm thanh và giải phóng tài nguyên âm thanh.
         3. Hủy các callback after() đang chờ.
         4. Đóng GUI an toàn.
         """
-        # Dừng camera (bao gồm hủy polling + giải phóng worker)
+        # Dừng camera (bao gồm hủy polling + đóng log CSV + giải phóng worker)
         if self.is_camera_running or self._camera_worker is not None:
             self.stop_camera()
         else:
             self._cancel_polling()
+            self.session_logger.stop_session(timeout=2.0)
 
         # Dừng âm thanh và giải phóng tài nguyên
         if self.alert_manager:
