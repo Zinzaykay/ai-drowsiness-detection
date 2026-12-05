@@ -27,6 +27,10 @@ ALERT_SOUND_PATH = SOUND_DIR / "alarm.wav"
 WARNING_SOUND_PATH = SOUND_DIR / "Alarm Sound Effect.mp3"
 DROWSY_SOUND_PATH = SOUND_DIR / "Nhạc báo thức dậy đi ông cháu ơi.mp3"
 
+# Thư mục lưu log CSV từng phiên chạy camera
+LOGS_DIR = BASE_DIR / "logs"
+SESSION_LOGS_DIR = LOGS_DIR / "sessions"
+
 # ==============================================================================
 # 2. CẤU HÌNH CAMERA (CAMERA SETTINGS)
 # ==============================================================================
@@ -49,6 +53,49 @@ MAR_CONSECUTIVE_FRAMES = 15  # Số frame mở miệng liên tiếp để tính 
 # Head Pose Estimation - Ngưỡng gật đầu hoặc quay mặt
 HEAD_PITCH_THRESHOLD = 20.0   # Góc gật đầu (cúi xuống ngủ)
 HEAD_YAW_THRESHOLD = 25.0     # Góc quay mặt sang hai bên (mất tập trung)
+
+# ==============================================================================
+# 3B. CẤU HÌNH STATE MACHINE 3 CẤP ĐỘ (ALERT -> WARNING -> DROWSY)
+# ==============================================================================
+# LƯU Ý QUAN TRỌNG:
+# - Drowsiness Score là probability thô (raw score trong [0.0, 1.0]) do model Random Forest trả về,
+#   KHÔNG phải xác suất đã được hiệu chuẩn (calibrated probability).
+# - Các ngưỡng và thời gian duy trì dưới đây là GIÁ TRỊ TẠM THỜI để chạy thử và thu thập log CSV.
+#   Chưa phải ngưỡng cuối cùng đã được kiểm chứng thực tế; có thể chỉnh sửa tập trung tại đây.
+STATE_MACHINE_CONFIG = {
+    # Ngưỡng kích hoạt (Activation thresholds)
+    "WARNING_ENTER_THRESHOLD": 0.45,   # Tạm thời: score >= 0.45 bắt đầu xét chuyển lên WARNING
+    "DROWSY_ENTER_THRESHOLD": 0.70,    # Tạm thời: score >= 0.70 bắt đầu xét chuyển lên DROWSY
+
+    # Ngưỡng hồi phục (Hysteresis / Recovery thresholds) - thấp hơn ngưỡng kích hoạt để tránh nhấp nháy
+    "WARNING_EXIT_THRESHOLD": 0.30,    # Tạm thời: score < 0.30 mới xét hồi phục WARNING -> ALERT
+    "DROWSY_EXIT_THRESHOLD": 0.50,     # Tạm thời: score < 0.50 mới xét hồi phục DROWSY -> WARNING
+
+    # Thời gian duy trì điều kiện theo đồng hồ thời gian thực (time.monotonic(), đơn vị: giây)
+    "WARNING_HOLD_SECONDS": 1.0,       # Tạm thời: giữ >= 1.0s để tránh chớp mắt/nhiễu ngắn kích hoạt WARNING
+    "DROWSY_HOLD_SECONDS": 2.0,        # Tạm thời: giữ >= 2.0s ở WARNING để tránh ngáp/nhắm mắt ngắn nhảy thẳng DROWSY
+    "DROWSY_RECOVERY_SECONDS": 1.5,    # Tạm thời: giữ điều kiện hồi phục >= 1.5s trước khi hạ khỏi DROWSY
+    "WARNING_RECOVERY_SECONDS": 1.2,   # Tạm thời: giữ điều kiện hồi phục >= 1.2s trước khi hạ WARNING -> ALERT
+}
+
+# GUI-only display duration after the state machine has already recovered.
+# These values do not affect state-machine recovery timers.
+RECOVERY_DISPLAY_HOLD_SECONDS = {
+    ("WARNING", "ALERT"): 3.0,
+    ("DROWSY", "ALERT"): 4.0,
+    ("DROWSY", "WARNING"): 3.0,
+}
+
+# Danh sách nhãn tình huống kiểm thử phục vụ ghi log CSV (không ảnh hưởng tới dự đoán của model)
+EVENT_LABELS = (
+    "UNKNOWN",
+    "NORMAL",
+    "BLINK",
+    "EYE_CLOSED",
+    "YAWN",
+    "HEAD_NOD",
+)
+DEFAULT_EVENT_LABEL = "UNKNOWN"
 
 # ==============================================================================
 # 4. CẤU HÌNH GIAO DIỆN (UI CONFIGURATION)

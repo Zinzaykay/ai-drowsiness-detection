@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import app_config
+from app.components.camera_view import CameraView
 from app.controller import AppController
 from app.gui import DrowsinessGUI
 
@@ -144,12 +145,88 @@ class TestAppControllerMetrics(unittest.TestCase):
 
     def test_demo_status_buttons(self):
         """Đảm bảo test_change_status cho ALERT, WARNING, DROWSY hoạt động bình thường."""
-        for level in ("ALERT", "WARNING", "DROWSY"):
+        with patch.object(self.controller.session_logger, "log_record") as log_record:
+            for level in ("ALERT", "WARNING", "DROWSY"):
+                self.mock_gui.reset_mock()
+                self.assertTrue(self.controller.test_change_status(level))
+                self.mock_gui.update_status.assert_called_once()
+                self.mock_gui.update_metrics.assert_called_once()
+                self.mock_gui.set_footer_status.assert_called_once()
+
+            log_record.assert_not_called()
+
+    def test_demo_is_blocked_while_camera_is_running(self):
+        state_before = self.controller.state_machine.state
+        status_before = self.controller.current_status
+        self.controller.is_camera_running = True
+
+        with patch.object(self.controller.session_logger, "log_record") as log_record:
+            self.assertFalse(self.controller.test_change_status("DROWSY"))
+            log_record.assert_not_called()
+
+        self.assertEqual(self.controller.state_machine.state, state_before)
+        self.assertEqual(self.controller.current_status, status_before)
+        self.mock_gui.update_status.assert_not_called()
+        self.mock_gui.update_drowsiness_score.assert_not_called()
+        self.controller.alert_manager.test_play.assert_not_called()
+
+    def test_starting_camera_clears_demo_values_before_ai_results(self):
+        class IdleWorker:
+            MAX_QUEUE_SIZE = 2
+
+            def __init__(self, camera_index=0, result_queue=None):
+                self.running = False
+
+            def start(self):
+                self.running = True
+
+            def stop(self, timeout=2.0):
+                self.running = False
+
+            def is_running(self):
+                return self.running
+
+        self.assertTrue(self.controller.test_change_status("DROWSY"))
+        self.mock_gui.reset_mock()
+
+        with patch("app.controller.CameraWorker", IdleWorker):
+            self.controller.start_camera()
+            self.mock_gui.update_status.assert_called_once_with(status_type="ALERT")
+            self.mock_gui.update_metrics.assert_called_once_with(
+                ear=None,
+                mar=None,
+                pitch=None,
+                yaw=None,
+                roll=None,
+            )
             self.mock_gui.reset_mock()
-            self.controller.test_change_status(level)
-            self.mock_gui.update_status.assert_called_once()
-            self.mock_gui.update_metrics.assert_called_once()
-            self.mock_gui.set_footer_status.assert_called_once()
+            self.controller.stop_camera()
+
+        self.mock_gui.update_status.assert_called_once_with(status_type="ALERT")
+        self.mock_gui.update_metrics.assert_not_called()
+        self.mock_gui.update_drowsiness_score.assert_any_call(score=None, model_label=None)
+
+    def test_camera_view_disables_demo_buttons_using_controller_camera_state(self):
+        class FakeCameraView:
+            pass
+
+        view = FakeCameraView()
+        view.is_camera_on = False
+        view.btn_toggle_camera = MagicMock()
+        view.cam_badge_live = MagicMock()
+        view.lbl_cam_meta = MagicMock()
+        view._render_placeholder = MagicMock()
+        view.demo_buttons = tuple(MagicMock() for _ in range(3))
+
+        CameraView.set_camera_state(view, True)
+        for button in view.demo_buttons:
+            button.configure.assert_called_with(state="disabled")
+
+        for button in view.demo_buttons:
+            button.reset_mock()
+        CameraView.set_camera_state(view, False)
+        for button in view.demo_buttons:
+            button.configure.assert_called_with(state="normal")
 
 
 class TestMetricsPanelAndGUI(unittest.TestCase):

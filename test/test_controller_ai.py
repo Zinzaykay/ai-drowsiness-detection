@@ -10,7 +10,9 @@ Unit tests for AppController AI pipeline:
 
 import os
 import sys
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -37,6 +39,13 @@ def _make_frame_result(
         "roll": roll,
         "error": None,
     }
+
+
+def _record_confirmed_yawn(detector, start):
+    detector.update(0.70, timestamp=start)
+    detector.update(0.70, timestamp=start + 0.60)
+    detector.update(0.30, timestamp=start + 0.60)
+    detector.update(0.30, timestamp=start + 1.10)
 
 
 class TestAppControllerAIPipeline(unittest.TestCase):
@@ -121,17 +130,17 @@ class TestAppControllerAIPipeline(unittest.TestCase):
         self.assertIn("15.0%", status_kwargs["advice_text"])
         self.mock_alert.handle_status.assert_called_once_with("ALERT")
 
-    def test_predictor_label_1_sets_drowsy_and_calls_alert_manager(self):
-        """Predictor trả label 1 -> trạng thái DROWSY và gọi alert_manager.handle_status('DROWSY')."""
+    def test_high_predictor_score_respects_state_machine_hold_before_drowsy(self):
+        """A high model score does not bypass the configured state-machine hold."""
         with patch.object(self.controller.predictor, "predict", return_value=(1, 0.88)):
             for _ in range(self.window_size):
                 self.controller.process_frame(_make_frame_result())
 
-        self.assertEqual(self.controller.current_status, "DROWSY")
+        self.assertEqual(self.controller.current_status, "ALERT")
         status_kwargs = self.mock_gui.update_status.call_args.kwargs
-        self.assertEqual(status_kwargs["status_type"], "DROWSY")
+        self.assertEqual(status_kwargs["status_type"], "ALERT")
         self.assertIn("88.0%", status_kwargs["advice_text"])
-        self.mock_alert.handle_status.assert_called_once_with("DROWSY")
+        self.mock_alert.handle_status.assert_called_once_with("ALERT")
 
     def test_predictor_exception_does_not_crash(self):
         """Lỗi khi gọi predictor.predict không làm crash GUI hoặc polling loop."""
@@ -142,6 +151,52 @@ class TestAppControllerAIPipeline(unittest.TestCase):
         status_kwargs = self.mock_gui.update_status.call_args.kwargs
         self.assertEqual(status_kwargs["status_type"], "WARNING")
         self.assertIn("Lỗi dự đoán AI", status_kwargs["status_text"])
+
+    def test_single_yawn_does_not_add_warning_evidence_and_mar_is_capped_for_rf(self):
+        """A confirmed yawn is logged once; its high MAR cannot inflate the RF window."""
+        _record_confirmed_yawn(self.controller.yawn_detector, time.monotonic() - 3.0)
+
+        with patch.object(self.controller.predictor, "predict", return_value=(0, 0.32)) as mock_predict, \
+             patch.object(self.controller.state_machine, "update", wraps=self.controller.state_machine.update) as mock_update:
+            for _ in range(self.window_size):
+                self.controller.process_frame(_make_frame_result(ear=0.08, mar=0.90))
+
+        mock_predict.assert_called_once()
+        mock_update.assert_called_once_with(0.32)
+        self.assertEqual(self.controller.current_status, "ALERT")
+        model_window = mock_predict.call_args.args[0]
+        self.assertTrue(all(row[1] == 0.35 for row in model_window))
+        self.assertTrue(all(row[0] == 0.08 for row in model_window))
+        self.assertEqual(self.controller.yawn_detector.count(90.0), 1)
+
+    def test_three_yawns_support_warning_but_never_raise_score_to_drowsy_threshold(self):
+        now = time.monotonic()
+        for start in (now - 75.0, now - 40.0, now - 5.0):
+            _record_confirmed_yawn(self.controller.yawn_detector, start)
+        self.assertEqual(self.controller.yawn_detector.count(90.0), 3)
+
+        with patch.object(self.controller.predictor, "predict", return_value=(0, 0.32)), \
+             patch.object(self.controller.state_machine, "update", wraps=self.controller.state_machine.update) as mock_update:
+            for _ in range(self.window_size):
+                self.controller.process_frame(_make_frame_result())
+
+        mock_update.assert_called_once_with(0.45)
+        self.assertLess(mock_update.call_args.args[0], 0.70)
+        self.assertEqual(self.controller.current_status, "ALERT")
+
+    def test_sustained_eye_closure_and_rf_score_can_reach_drowsy_through_holds(self):
+        ticks = iter(index * 0.1 for index in range(100))
+        fake_clock = SimpleNamespace(monotonic=lambda: next(ticks))
+
+        with patch("app.state_machine.time", fake_clock), \
+             patch.object(self.controller.predictor, "predict", return_value=(1, 0.65)):
+            for _ in range(self.window_size + 30):
+                self.controller.process_frame(_make_frame_result(ear=0.08, mar=0.20))
+
+        self.assertEqual(self.controller.current_status, "DROWSY")
+        self.assertAlmostEqual(self.controller.last_drowsy_score, 0.65)
+        self.assertEqual(self.controller.state_machine.last_transition, ("WARNING", "DROWSY"))
+        self.assertIn("Hỗ trợ PERCLOS: 100%", self.mock_gui.update_status.call_args.kwargs["advice_text"])
 
     def test_stop_camera_resets_buffer(self):
         """Tắt camera: buffer được reset."""
