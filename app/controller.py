@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Optional
 
 from ai.dataset import REAL_FEATURE_COLUMNS
+from ai.features import EAR_LOW_THRESHOLD
 from ai.predict import DrowsinessPredictor
 from alert.alert_manager import AlertManager
 from app import app_config
 from app.state_machine import DrowsinessStateMachine
+from app.yawn_detector import YawnDetector
 from app.workers.camera_worker import CameraWorker
 from utils.logger import SessionCSVLogger
 
@@ -30,6 +32,7 @@ class AppController:
 
     # Chu kỳ polling queue (ms) – cân bằng giữa độ mượt GUI và tải CPU
     POLL_INTERVAL_MS = 30
+    PERCLOS_DROWSY_SUPPORT_THRESHOLD = 0.50
 
     def __init__(self, gui=None, model_path=None, sessions_dir=None):
         """
@@ -68,6 +71,7 @@ class AppController:
         self.drowsiness_classifier = None
         self._feature_buffer: deque = deque(maxlen=30)
         self._init_predictor()
+        self.yawn_detector = YawnDetector()
 
         # Khởi tạo State Machine 3 cấp độ, AlertManager và SessionCSVLogger
         self.state_machine = DrowsinessStateMachine()
@@ -141,6 +145,7 @@ class AppController:
         # Tạo queue mới và reset buffer, state machine, alert manager cho phiên mới
         self._result_queue = queue.Queue(maxsize=CameraWorker.MAX_QUEUE_SIZE)
         self._reset_feature_buffer()
+        self.yawn_detector.reset()
         self.state_machine.reset()
         if self.alert_manager:
             self.alert_manager.reset()
@@ -202,6 +207,7 @@ class AppController:
 
         self.is_camera_running = False
         self._reset_feature_buffer()
+        self.yawn_detector.reset()
         self.state_machine.reset()
         self.current_status = "ALERT"
         self.last_drowsy_score = None
@@ -265,6 +271,7 @@ class AppController:
         if self.is_camera_running and self._camera_worker is not None and not self._camera_worker.is_running():
             self.is_camera_running = False
             self._reset_feature_buffer()
+            self.yawn_detector.reset()
             self.state_machine.reset()
             self.current_status = "ALERT"
             self.last_drowsy_score = None
@@ -347,6 +354,24 @@ class AppController:
                 val = val % 360.0
             values.append(val)
         return values
+
+    @staticmethod
+    def _prepare_predictor_features(features: list) -> list:
+        """Keep a yawn's high MAR from acting like repeated frame-level evidence."""
+        prepared = list(features)
+        mar_index = REAL_FEATURE_COLUMNS.index("mar")
+        # RF window features include MAR max. Cap mouth-opening frames at the
+        # detector's closed-mouth boundary; the raw MAR remains available for
+        # event detection, display, and CSV metrics.
+        prepared[mar_index] = min(prepared[mar_index], YawnDetector.END_MAR)
+        return prepared
+
+    def _get_window_perclos(self) -> float:
+        """Calculate PERCLOS with the same EAR threshold used by RF features."""
+        if not self._feature_buffer:
+            return 0.0
+        closed_frames = sum(row[0] < EAR_LOW_THRESHOLD for row in self._feature_buffer)
+        return closed_frames / len(self._feature_buffer)
 
     def _log_status_with_cooldown(self, status_level: str, message: str):
         """Ghi log lên GUI có kiểm soát cooldown để tránh spam mỗi frame."""
@@ -433,8 +458,36 @@ class AppController:
         drowsy_score = max(0.0, min(1.0, float(probability)))
         model_label = "DROWSY" if int(label) == 1 else "ALERT"
 
-        # Cập nhật State Machine 3 cấp độ (dựa trên score + thời gian thực + hysteresis)
-        state = self.state_machine.update(drowsy_score)
+        # Three confirmed yawns can support WARNING only when the RF score is
+        # already in its recovery band. The support floor cannot reach DROWSY.
+        warning_support = (
+            self.yawn_detector.count(YawnDetector.WARNING_WINDOW_SECONDS)
+            >= YawnDetector.WARNING_COUNT
+            and app_config.STATE_MACHINE_CONFIG["WARNING_EXIT_THRESHOLD"]
+            <= drowsy_score
+            < app_config.STATE_MACHINE_CONFIG["WARNING_ENTER_THRESHOLD"]
+        )
+        perclos = self._get_window_perclos()
+        perclos_support = (
+            app_config.STATE_MACHINE_CONFIG["WARNING_ENTER_THRESHOLD"]
+            <= drowsy_score
+            < app_config.STATE_MACHINE_CONFIG["DROWSY_ENTER_THRESHOLD"]
+            and perclos >= self.PERCLOS_DROWSY_SUPPORT_THRESHOLD
+        )
+        state_score = drowsy_score
+        if warning_support:
+            state_score = max(
+                state_score,
+                app_config.STATE_MACHINE_CONFIG["WARNING_ENTER_THRESHOLD"],
+            )
+        if perclos_support:
+            state_score = max(
+                state_score,
+                app_config.STATE_MACHINE_CONFIG["DROWSY_ENTER_THRESHOLD"],
+            )
+
+        # Update the state machine using RF score, with the bounded yawn support above.
+        state = self.state_machine.update(state_score)
         self.current_status = state
         self.last_drowsy_score = drowsy_score
         self.last_model_label = model_label
@@ -468,6 +521,14 @@ class AppController:
                 f"Drowsiness Score (RF): {score_pct:.1f}% ({drowsy_score:.3f}) | "
                 f"Nhãn model: {model_label} | Trạng thái bình thường."
             )
+
+        yawns_60s = self.yawn_detector.count(YawnDetector.WINDOW_SECONDS)
+        if yawns_60s:
+            advice_text += f" | Ngáp đã xác nhận/60s: {yawns_60s}"
+        if warning_support:
+            advice_text += " | Hỗ trợ WARNING: 3 ngáp/90s"
+        if perclos_support:
+            advice_text += f" | Hỗ trợ PERCLOS: {perclos:.0%}"
 
         self.gui.update_status(
             status_type=state,
@@ -524,6 +585,7 @@ class AppController:
         # Kiểm tra lỗi nghiêm trọng
         error = result.get("error")
         if error is not None:
+            self.yawn_detector.update(None, has_face=False)
             self.gui.set_footer_status(f"● Lỗi: {error}")
             self.gui.add_alert_log(level="WARNING", message=str(error))
             self._log_csv_if_active(
@@ -554,6 +616,20 @@ class AppController:
             pitch = result.get("pitch")
             yaw = result.get("yaw")
             roll = result.get("roll")
+
+            yawn_confirmed = self.yawn_detector.update(mar, has_face=True)
+            if yawn_confirmed:
+                yawns_60s = self.yawn_detector.count(YawnDetector.WINDOW_SECONDS)
+                yawns_90s = self.yawn_detector.count(YawnDetector.WARNING_WINDOW_SECONDS)
+                fatigue_note = " Có dấu hiệu mệt mỏi (>=2/60s)." if yawns_60s >= YawnDetector.FATIGUE_COUNT else ""
+                warning_note = " Hỗ trợ WARNING (>=3/90s)." if yawns_90s >= YawnDetector.WARNING_COUNT else ""
+                self.gui.add_alert_log(
+                    level="INFO",
+                    message=(
+                        f"YAWN_CONFIRMED | {yawns_60s} lần/60s, {yawns_90s} lần/90s."
+                        f"{fatigue_note}{warning_note}"
+                    ),
+                )
 
             colors = self._get_metric_colors(ear=ear, mar=mar, pitch=pitch, yaw=yaw, roll=roll)
 
@@ -605,7 +681,7 @@ class AppController:
 
             self._last_face_detected = True
             self._last_features_valid = True
-            self._feature_buffer.append(valid_features)
+            self._feature_buffer.append(self._prepare_predictor_features(valid_features))
             self._predict_and_handle(
                 ear_text,
                 raw_metrics={
@@ -618,6 +694,7 @@ class AppController:
             )
         else:
             # Không có khuôn mặt → xóa buffer, tạm dừng bộ đếm chuyển mức và reset chỉ số
+            self.yawn_detector.update(None, has_face=False)
             self._reset_feature_buffer()
             self.state_machine.pause_timers()
             if hasattr(self.gui, "update_drowsiness_score"):

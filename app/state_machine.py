@@ -171,6 +171,11 @@ class DrowsinessStateMachine:
             elapsed = max(0.0, now - self._upward_since)
             if elapsed >= self.warning_hold_seconds:
                 self._transition_to("WARNING")
+                # The high score may have remained above the DROWSY threshold
+                # throughout the WARNING hold. Start the next hold at this
+                # transition instead of waiting for one extra camera update.
+                if score >= self.drowsy_enter_threshold:
+                    self._upward_since = now
             else:
                 self.pending_target = "WARNING"
                 self.pending_elapsed = elapsed
