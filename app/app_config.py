@@ -78,6 +78,14 @@ STATE_MACHINE_CONFIG = {
     "WARNING_RECOVERY_SECONDS": 1.2,   # Tạm thời: giữ điều kiện hồi phục >= 1.2s trước khi hạ WARNING -> ALERT
 }
 
+# GUI-only display duration after the state machine has already recovered.
+# These values do not affect state-machine recovery timers.
+RECOVERY_DISPLAY_HOLD_SECONDS = {
+    ("WARNING", "ALERT"): 3.0,
+    ("DROWSY", "ALERT"): 4.0,
+    ("DROWSY", "WARNING"): 3.0,
+}
+
 # Danh sách nhãn tình huống kiểm thử phục vụ ghi log CSV (không ảnh hưởng tới dự đoán của model)
 EVENT_LABELS = (
     "UNKNOWN",

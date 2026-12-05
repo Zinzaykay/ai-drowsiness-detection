@@ -170,7 +170,7 @@ class DrowsinessGUI(ctk.CTk):
 
         # Nhúng StatusPanel
         self.status_panel = StatusPanel(status_wrapper, fg_color="transparent", border_width=0)
-        self.status_panel.pack(fill="x", padx=0, pady=0)
+        self.status_panel.pack(fill="both", expand=True, padx=0, pady=0)
 
         # Nhúng MetricsPanel ngay dưới thông tin nhận xét của StatusPanel
         self.metrics_panel = MetricsPanel(status_wrapper)

@@ -5,9 +5,11 @@ Kết nối giữa Giao diện người dùng (GUI) và các module xử lý
 (CameraWorker, DrowsinessPredictor, DrowsinessStateMachine, AlertManager, SessionCSVLogger).
 """
 
+import logging
 import math
 import queue
 import time
+import tkinter
 from collections import deque
 from pathlib import Path
 from typing import Optional
@@ -21,6 +23,9 @@ from app.state_machine import DrowsinessStateMachine
 from app.yawn_detector import YawnDetector
 from app.workers.camera_worker import CameraWorker
 from utils.logger import SessionCSVLogger
+
+
+logger = logging.getLogger(__name__)
 
 
 class AppController:
@@ -49,6 +54,10 @@ class AppController:
         self.last_drowsy_score: Optional[float] = None
         self.last_model_label: Optional[str] = None
         self.event_label: str = app_config.DEFAULT_EVENT_LABEL
+        self._recovery_display_after_id = None
+        self._recovery_display_generation = 0
+        self._recovery_display_state: Optional[str] = None
+        self._last_ai_presentation = None
 
         # Theo dõi chuyển trạng thái phát hiện mặt/đặc trưng để tránh spam CSV khi mất mặt
         self._last_face_detected: Optional[bool] = None
@@ -129,7 +138,7 @@ class AppController:
 
     def start_camera(self):
         """
-        Khởi động CameraWorker trên background thread và mở phiên ghi log CSV mới.
+        Khởi động CameraWorker trên background thread; mở phiên CSV sau frame đầu tiên.
         """
         if self.is_camera_running:
             return
@@ -145,6 +154,8 @@ class AppController:
         # Tạo queue mới và reset buffer, state machine, alert manager cho phiên mới
         self._result_queue = queue.Queue(maxsize=CameraWorker.MAX_QUEUE_SIZE)
         self._reset_feature_buffer()
+        self._cancel_recovery_display()
+        self._last_ai_presentation = None
         self.yawn_detector.reset()
         self.state_machine.reset()
         if self.alert_manager:
@@ -157,17 +168,6 @@ class AppController:
         self._last_features_valid = None
         self.last_logged_status = None
 
-        # Mở file CSV mới cho phiên chạy camera
-        log_path = None
-        try:
-            log_path = self.session_logger.start_session()
-        except Exception as exc:
-            if self.gui:
-                self.gui.add_alert_log(
-                    level="WARNING",
-                    message=f"Không thể khởi tạo file log CSV: {exc}",
-                )
-
         # Tạo và khởi chạy CameraWorker
         self._camera_worker = CameraWorker(
             camera_index=app_config.CAMERA_INDEX,
@@ -179,19 +179,22 @@ class AppController:
 
         if self.gui:
             self.gui.set_camera_state(True)
+            self.gui.update_status(status_type="ALERT")
+            self.gui.update_metrics(
+                ear=None,
+                mar=None,
+                pitch=None,
+                yaw=None,
+                roll=None,
+            )
             if hasattr(self.gui, "update_drowsiness_score"):
                 self.gui.update_drowsiness_score(score=None, model_label=None)
             if hasattr(self.gui, "set_csv_log_status"):
-                csv_text = f"CSV Log: {log_path.name}" if log_path else "CSV Log: Lỗi tạo file"
-                self.gui.set_csv_log_status(csv_text)
-            self.gui.set_footer_status("● Trạng thái hệ thống: Camera đang hoạt động")
+                self.gui.set_csv_log_status("CSV Log: Đang chờ frame camera")
+            self.gui.set_footer_status("● Trạng thái hệ thống: Camera đang khởi động")
             self.gui.add_alert_log(
                 level="ALERT",
-                message=(
-                    f"Đã khởi động camera giám sát (Log: {log_path.name})."
-                    if log_path
-                    else "Đã khởi động camera giám sát."
-                ),
+                message="Đang khởi động camera giám sát.",
             )
 
         # Bắt đầu polling queue trên Main Thread
@@ -204,8 +207,10 @@ class AppController:
         """
         # Hủy polling trước
         self._cancel_polling()
+        self._cancel_recovery_display()
 
         self.is_camera_running = False
+        self._last_ai_presentation = None
         self._reset_feature_buffer()
         self.yawn_detector.reset()
         self.state_machine.reset()
@@ -230,6 +235,7 @@ class AppController:
 
         if self.gui:
             self.gui.set_camera_state(False)
+            self.gui.update_status(status_type="ALERT")
             if hasattr(self.gui, "update_drowsiness_score"):
                 self.gui.update_drowsiness_score(score=None, model_label=None)
             if hasattr(self.gui, "set_csv_log_status"):
@@ -265,12 +271,21 @@ class AppController:
 
         # Xử lý kết quả mới nhất (nếu có)
         if latest_result is not None:
+            if (
+                self.is_camera_running
+                and latest_result.get("frame") is not None
+                and self.session_logger
+                and not self.session_logger.is_active
+            ):
+                self._start_camera_session_log()
             self.process_frame(latest_result)
 
         # Kiểm tra worker còn sống không (phát hiện crash/ngắt bất ngờ)
         if self.is_camera_running and self._camera_worker is not None and not self._camera_worker.is_running():
             self.is_camera_running = False
             self._reset_feature_buffer()
+            self._cancel_recovery_display()
+            self._last_ai_presentation = None
             self.yawn_detector.reset()
             self.state_machine.reset()
             self.current_status = "ALERT"
@@ -282,6 +297,7 @@ class AppController:
 
             if self.gui:
                 self.gui.set_camera_state(False)
+                self.gui.update_status(status_type="ALERT")
                 if hasattr(self.gui, "update_drowsiness_score"):
                     self.gui.update_drowsiness_score(score=None, model_label=None)
                 if hasattr(self.gui, "set_csv_log_status"):
@@ -300,12 +316,141 @@ class AppController:
 
     def _cancel_polling(self):
         """Hủy callback after() đang chờ nếu có."""
-        if self._poll_after_id is not None and self.gui is not None:
+        after_id = self._poll_after_id
+        self._poll_after_id = None
+        if after_id is not None and self.gui is not None:
             try:
-                self.gui.after_cancel(self._poll_after_id)
+                self.gui.after_cancel(after_id)
+            except tkinter.TclError:
+                logger.debug("Camera polling callback %s was already unavailable", after_id)
             except Exception:
-                pass
-            self._poll_after_id = None
+                logger.exception("Failed to cancel camera polling callback %s", after_id)
+
+    def _start_camera_session_log(self):
+        """Open a CSV session only after the camera has delivered a real frame."""
+        try:
+            log_path = self.session_logger.start_session()
+        except Exception as exc:
+            if self.gui:
+                if hasattr(self.gui, "set_csv_log_status"):
+                    self.gui.set_csv_log_status("CSV Log: Lỗi tạo file")
+                self.gui.add_alert_log(
+                    level="WARNING",
+                    message=f"Không thể khởi tạo file log CSV: {exc}",
+                )
+            return None
+
+        if self.gui:
+            if hasattr(self.gui, "set_csv_log_status"):
+                self.gui.set_csv_log_status(f"CSV Log: {log_path.name}")
+            self.gui.set_footer_status("● Trạng thái hệ thống: Camera đang hoạt động")
+            self.gui.add_alert_log(
+                level="ALERT",
+                message=f"Camera đã hoạt động; bắt đầu ghi log {log_path.name}.",
+            )
+        return log_path
+
+    def _cancel_recovery_display(self):
+        """Cancel the current GUI-only recovery timer and invalidate its callback."""
+        self._recovery_display_generation += 1
+        after_id = self._recovery_display_after_id
+        self._recovery_display_after_id = None
+        self._recovery_display_state = None
+        if after_id is not None and self.gui is not None:
+            try:
+                self.gui.after_cancel(after_id)
+            except tkinter.TclError:
+                logger.debug("Recovery display callback %s was already unavailable", after_id)
+            except Exception:
+                logger.exception("Failed to cancel recovery display callback %s", after_id)
+
+    def _finish_recovery_display(self, generation: int):
+        """Restore the latest live AI presentation when a recovery hold expires."""
+        if generation != self._recovery_display_generation:
+            return
+        self._recovery_display_after_id = None
+        self._recovery_display_state = None
+        if not self.is_camera_running or self.gui is None or self._last_ai_presentation is None:
+            return
+        try:
+            self.gui.update_status(**self._last_ai_presentation)
+        except tkinter.TclError:
+            logger.debug("Recovery display callback ran after the GUI became unavailable")
+        except Exception:
+            logger.exception("Failed to restore the current AI status after recovery hold")
+
+    def _start_recovery_display(self, transition: tuple[str, str]) -> bool:
+        """Show a recovery message without changing the actual state-machine state."""
+        duration = app_config.RECOVERY_DISPLAY_HOLD_SECONDS.get(transition)
+        if duration is None or self.gui is None or not self.is_camera_running:
+            return False
+
+        previous_state, next_state = transition
+        if next_state == "WARNING":
+            status_text = "TRẠNG THÁI ĐÃ CẢI THIỆN"
+            advice_text = (
+                "Mức nguy hiểm đã giảm nhưng vẫn còn dấu hiệu mệt mỏi. "
+                "Tiếp tục tập trung và nghỉ ngơi nếu cảm thấy buồn ngủ."
+            )
+        elif previous_state == "DROWSY":
+            status_text = "ĐÃ HỒI PHỤC SAU CẢNH BÁO NGỦ GẬT"
+            advice_text = (
+                "Các dấu hiệu buồn ngủ đã giảm. Tiếp tục tập trung quan sát "
+                "đường đi và dừng xe nghỉ nếu thấy mệt."
+            )
+        else:
+            status_text = "ĐÃ HỒI PHỤC"
+            advice_text = "Các dấu hiệu buồn ngủ đã giảm. Tiếp tục tập trung quan sát đường đi."
+
+        self._cancel_recovery_display()
+        generation = self._recovery_display_generation
+        self._recovery_display_state = next_state
+        try:
+            self._recovery_display_after_id = self.gui.after(
+                round(duration * 1000),
+                lambda: self._finish_recovery_display(generation),
+            )
+        except tkinter.TclError:
+            self._recovery_display_state = None
+            self._recovery_display_after_id = None
+            logger.debug("Could not schedule recovery display while the GUI is closing")
+            return False
+        except Exception:
+            self._recovery_display_state = None
+            self._recovery_display_after_id = None
+            logger.exception("Failed to schedule recovery display callback")
+            return False
+
+        self.gui.update_status(
+            status_type=next_state,
+            status_text=status_text,
+            advice_text=advice_text,
+        )
+        return True
+
+    def _present_ai_status(
+        self,
+        state: str,
+        status_text: str,
+        advice_text: str,
+        transition: Optional[tuple[str, str]],
+    ):
+        """Apply a recovery hold, or show the live state immediately."""
+        self._last_ai_presentation = {
+            "status_type": state,
+            "status_text": status_text,
+            "advice_text": advice_text,
+        }
+        if transition and self._start_recovery_display(transition):
+            return
+
+        if self._recovery_display_state is not None:
+            if state == self._recovery_display_state:
+                return
+            # A newly active WARNING/DROWSY state supersedes the recovery copy.
+            self._cancel_recovery_display()
+
+        self.gui.update_status(**self._last_ai_presentation)
 
     # ==========================================================================
     # XỬ LÝ KẾT QUẢ TỪ CAMERA WORKER
@@ -421,6 +566,7 @@ class AppController:
         metrics = raw_metrics or {}
 
         if self.predictor is None:
+            self._cancel_recovery_display()
             if hasattr(self.gui, "update_drowsiness_score"):
                 self.gui.update_drowsiness_score(score=None, model_label=None)
             self.gui.update_status(
@@ -432,6 +578,7 @@ class AppController:
 
         required = self._feature_buffer.maxlen or int(getattr(self.predictor, "window_size", 30))
         if len(self._feature_buffer) < required:
+            self._cancel_recovery_display()
             if hasattr(self.gui, "update_drowsiness_score"):
                 self.gui.update_drowsiness_score(score=None, model_label=None)
             self.gui.update_status(
@@ -444,6 +591,7 @@ class AppController:
         try:
             label, probability = self.predictor.predict(list(self._feature_buffer))
         except Exception as exc:
+            self._cancel_recovery_display()
             self.state_machine.pause_timers()
             if hasattr(self.gui, "update_drowsiness_score"):
                 self.gui.update_drowsiness_score(score=None, model_label=None)
@@ -488,6 +636,7 @@ class AppController:
 
         # Update the state machine using RF score, with the bounded yawn support above.
         state = self.state_machine.update(state_score)
+        transition = self.state_machine.last_transition
         self.current_status = state
         self.last_drowsy_score = drowsy_score
         self.last_model_label = model_label
@@ -530,14 +679,9 @@ class AppController:
         if perclos_support:
             advice_text += f" | Hỗ trợ PERCLOS: {perclos:.0%}"
 
-        self.gui.update_status(
-            status_type=state,
-            status_text=status_text,
-            advice_text=advice_text,
-        )
+        self._present_ai_status(state, status_text, advice_text, transition)
 
         # Ghi nhận sự kiện chuyển trạng thái lên HistoryPanel (luôn ghi khi chuyển trạng thái)
-        transition = self.state_machine.last_transition
         if transition is not None:
             prev_state, next_state = transition
             self.gui.add_alert_log(
@@ -585,6 +729,7 @@ class AppController:
         # Kiểm tra lỗi nghiêm trọng
         error = result.get("error")
         if error is not None:
+            self._cancel_recovery_display()
             self.yawn_detector.update(None, has_face=False)
             self.gui.set_footer_status(f"● Lỗi: {error}")
             self.gui.add_alert_log(level="WARNING", message=str(error))
@@ -646,6 +791,7 @@ class AppController:
             valid_features = self._extract_valid_features(result)
             if valid_features is None:
                 # Thiếu đặc trưng hoặc có NaN/Inf → xóa buffer để tránh ghép cửa sổ gián đoạn
+                self._cancel_recovery_display()
                 self._reset_feature_buffer()
                 self.state_machine.pause_timers()
                 if hasattr(self.gui, "update_drowsiness_score"):
@@ -694,6 +840,7 @@ class AppController:
             )
         else:
             # Không có khuôn mặt → xóa buffer, tạm dừng bộ đếm chuyển mức và reset chỉ số
+            self._cancel_recovery_display()
             self.yawn_detector.update(None, has_face=False)
             self._reset_feature_buffer()
             self.state_machine.pause_timers()
@@ -789,7 +936,13 @@ class AppController:
         Mô phỏng thay đổi giữa các trạng thái ALERT, WARNING, DROWSY kèm các chỉ số mẫu.
         Đồng thời phát âm thanh kiểm thử qua AlertManager (bỏ qua cooldown).
         """
-        status_level = status_level.upper()
+        if self.is_camera_running:
+            return False
+
+        status_level = str(status_level).upper()
+        if status_level not in app_config.STATUS_CONFIG:
+            return False
+        self._cancel_recovery_display()
 
         if status_level == "ALERT":
             if self.gui and hasattr(self.gui, "update_drowsiness_score"):
@@ -837,6 +990,7 @@ class AppController:
 
         if self.gui:
             self.gui.set_footer_status(f"● Chế độ Test Demo: Đã chuyển sang trạng thái {status_level}")
+        return True
 
     def clear_history(self):
         """Xóa toàn bộ lịch sử cảnh báo."""
@@ -860,6 +1014,7 @@ class AppController:
             self.stop_camera()
         else:
             self._cancel_polling()
+            self._cancel_recovery_display()
             self.session_logger.stop_session(timeout=2.0)
 
         # Dừng âm thanh và giải phóng tài nguyên
@@ -870,5 +1025,7 @@ class AppController:
         if self.gui:
             try:
                 self.gui.destroy()
+            except tkinter.TclError:
+                logger.debug("GUI was already destroyed during application shutdown")
             except Exception:
-                pass
+                logger.exception("Failed to destroy the GUI during application shutdown")

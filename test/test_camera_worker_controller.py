@@ -7,9 +7,11 @@ camera start/stop/restart/disconnect/open-failure, no duplicate workers, and non
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -67,15 +69,17 @@ class TestCameraWorkerControllerIntegration(unittest.TestCase):
     def setUp(self):
         self.mock_gui = MagicMock()
         self.mock_gui.after.return_value = "after_id_1"
+        self.sessions_dir = tempfile.TemporaryDirectory()
         self.alert_patcher = patch("app.controller.AlertManager")
         self.mock_alert_cls = self.alert_patcher.start()
-        self.controller = AppController(gui=self.mock_gui)
+        self.controller = AppController(gui=self.mock_gui, sessions_dir=self.sessions_dir.name)
         self.assertIsNotNone(self.controller.predictor)
 
     def tearDown(self):
         if self.controller.is_camera_running or self.controller._camera_worker is not None:
             self.controller.stop_camera()
         self.alert_patcher.stop()
+        self.sessions_dir.cleanup()
 
     def test_worker_sends_valid_5_features_via_queue_to_controller(self):
         """Worker gửi dict đủ 5 đặc trưng qua queue; Controller nhận, validate và tăng buffer."""
@@ -208,6 +212,51 @@ class TestCameraWorkerControllerIntegration(unittest.TestCase):
         self.assertFalse(self.controller.is_camera_running)
         self.assertIsNone(self.controller._camera_worker)
         self.mock_gui.set_camera_state.assert_called_with(False)
+        self.assertEqual(list(Path(self.sessions_dir.name).glob("*.csv")), [])
+
+    def test_successful_start_and_restart_create_closed_non_overwritten_sessions(self):
+        workers = []
+
+        class FrameWorker:
+            MAX_QUEUE_SIZE = 2
+
+            def __init__(self, camera_index=0, result_queue=None):
+                self.result_queue = result_queue
+                self._running = False
+                workers.append(self)
+
+            def start(self):
+                self._running = True
+                self.result_queue.put({
+                    "frame": "first-frame",
+                    "has_face": False,
+                    "error": None,
+                })
+
+            def stop(self, timeout=2.0):
+                self._running = False
+
+            def is_running(self):
+                return self._running
+
+        with patch("app.controller.CameraWorker", FrameWorker):
+            self.controller.start_camera()
+            first_path = self.controller.session_logger.current_file_path
+            self.assertIsNotNone(first_path)
+            self.assertTrue(first_path.exists())
+            self.controller.stop_camera()
+            self.assertFalse(self.controller.session_logger.is_active)
+
+            self.controller.start_camera()
+            second_path = self.controller.session_logger.current_file_path
+            self.assertIsNotNone(second_path)
+            self.assertTrue(second_path.exists())
+            self.assertNotEqual(first_path, second_path)
+            self.controller.stop_camera()
+
+        self.assertTrue(first_path.exists())
+        self.assertTrue(second_path.exists())
+        self.assertFalse(self.controller.session_logger.is_active)
 
     def test_camera_disconnect_emits_error_and_stops_cleanly(self):
         """Khi camera disconnect (read_frame trả None liên tiếp), Worker báo lỗi và thoát."""

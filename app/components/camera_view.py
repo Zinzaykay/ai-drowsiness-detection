@@ -102,22 +102,22 @@ class CameraView(ctk.CTkFrame):
         )
         self.btn_toggle_camera.pack(fill="x", pady=(0, 10))
 
-        # Khung phụ: Nút Test nhanh & Thông số
+        # Khung phụ: Demo trạng thái & thông số
         bottom_meta = ctk.CTkFrame(controls_bar, fg_color="transparent")
         bottom_meta.pack(fill="x")
 
         test_group = ctk.CTkFrame(bottom_meta, fg_color="transparent")
         test_group.pack(side="left")
 
-        test_hint = ctk.CTkLabel(
+        self.lbl_demo_hint = ctk.CTkLabel(
             test_group,
-            text="Test nhanh:",
+            text="Demo trạng thái:",
             font=ctk.CTkFont(size=11),
             text_color=("#6b7280", "#94a3b8")
         )
-        test_hint.pack(side="left", padx=(0, 6))
+        self.lbl_demo_hint.pack(side="left", padx=(0, 6))
 
-        btn_test_alert = ctk.CTkButton(
+        self.btn_demo_alert = ctk.CTkButton(
             test_group,
             text="🟢 Alert",
             width=70,
@@ -127,9 +127,9 @@ class CameraView(ctk.CTkFrame):
             hover_color="#047857",
             command=lambda: self._handle_test_status("ALERT")
         )
-        btn_test_alert.pack(side="left", padx=2)
+        self.btn_demo_alert.pack(side="left", padx=2)
 
-        btn_test_warn = ctk.CTkButton(
+        self.btn_demo_warning = ctk.CTkButton(
             test_group,
             text="⚠️ Warn",
             width=70,
@@ -139,9 +139,9 @@ class CameraView(ctk.CTkFrame):
             hover_color="#b45309",
             command=lambda: self._handle_test_status("WARNING")
         )
-        btn_test_warn.pack(side="left", padx=2)
+        self.btn_demo_warning.pack(side="left", padx=2)
 
-        btn_test_drowsy = ctk.CTkButton(
+        self.btn_demo_drowsy = ctk.CTkButton(
             test_group,
             text="🚨 Drowsy",
             width=70,
@@ -151,7 +151,12 @@ class CameraView(ctk.CTkFrame):
             hover_color="#b91c1c",
             command=lambda: self._handle_test_status("DROWSY")
         )
-        btn_test_drowsy.pack(side="left", padx=2)
+        self.btn_demo_drowsy.pack(side="left", padx=2)
+        self.demo_buttons = (
+            self.btn_demo_alert,
+            self.btn_demo_warning,
+            self.btn_demo_drowsy,
+        )
 
         # Thông số kỹ thuật
         self.lbl_cam_meta = ctk.CTkLabel(
@@ -204,6 +209,9 @@ class CameraView(ctk.CTkFrame):
     def set_camera_state(self, is_running: bool):
         """Cập nhật giao diện khi camera bật hoặc tắt."""
         self.is_camera_on = is_running
+        demo_button_state = "disabled" if is_running else "normal"
+        for button in self.demo_buttons:
+            button.configure(state=demo_button_state)
 
         if is_running:
             self.btn_toggle_camera.configure(
