@@ -166,15 +166,17 @@ class DrowsinessGUI(ctk.CTk):
             border_color=("gray80", "#334155")
         )
         status_wrapper.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        status_wrapper.grid_rowconfigure(0, weight=1)
+        status_wrapper.grid_rowconfigure(1, weight=0)
         status_wrapper.grid_columnconfigure(0, weight=1)
 
         # Nhúng StatusPanel
         self.status_panel = StatusPanel(status_wrapper, fg_color="transparent", border_width=0)
-        self.status_panel.pack(fill="both", expand=True, padx=0, pady=0)
+        self.status_panel.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
 
         # Nhúng MetricsPanel ngay dưới thông tin nhận xét của StatusPanel
         self.metrics_panel = MetricsPanel(status_wrapper)
-        self.metrics_panel.pack(fill="x", padx=15, pady=(0, 12))
+        self.metrics_panel.grid(row=1, column=0, sticky="ew", padx=15, pady=(0, 12))
 
         # Nhúng HistoryPanel
         self.history_panel = HistoryPanel(

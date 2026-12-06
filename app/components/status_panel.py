@@ -20,7 +20,7 @@ class StatusPanel(ctk.CTkFrame):
 
     def __init__(self, parent, **kwargs):
         kwargs.setdefault("width", 380)
-        kwargs.setdefault("height", 328)
+        kwargs.setdefault("height", 305)
         kwargs.setdefault("corner_radius", 12)
         kwargs.setdefault("fg_color", ("gray95", "#1e293b"))
         kwargs.setdefault("border_width", 1)
@@ -31,22 +31,46 @@ class StatusPanel(ctk.CTkFrame):
         self.pack_propagate(False)
         self.current_status_type = "ALERT"
         self._last_responsive_signature = None
+        self._last_layout_key = None
         self._last_responsive_size_bucket = None
+        self._pending_resize_size = None
+        self._resize_after_id = None
         self._build_ui()
         self.bind("<Configure>", self._on_resize, add="+")
+
+    def destroy(self):
+        after_id = self._resize_after_id
+        self._resize_after_id = None
+        if after_id is not None:
+            try:
+                self.after_cancel(after_id)
+            except Exception:
+                pass
+        super().destroy()
 
     def _build_ui(self):
         """Khởi tạo giao diện thẻ trạng thái."""
         self.grid_columnconfigure(0, weight=1)
 
+        self._font_header = ctk.CTkFont(family="Segoe UI", size=13, weight="bold")
+        self._font_badge = ctk.CTkFont(family="Segoe UI", size=16, weight="bold")
+        self._font_score_title = ctk.CTkFont(family="Segoe UI", size=12, weight="bold")
+        self._font_score_value = ctk.CTkFont(family="Consolas", size=13, weight="bold")
+        self._font_score_meta = ctk.CTkFont(family="Consolas", size=11)
+        self._font_score_note = ctk.CTkFont(family="Segoe UI", size=10)
+        self._font_state = ctk.CTkFont(family="Segoe UI", size=12, weight="bold")
+        self._font_advice_title = ctk.CTkFont(family="Segoe UI", size=12, weight="bold")
+        self._font_advice = ctk.CTkFont(family="Segoe UI", size=12)
+
         # 1. Tiêu đề khung
         self.lbl_header = ctk.CTkLabel(
             self,
             text="⚡ TRẠNG THÁI TÀI XẾ (DRIVER STATUS)",
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            font=self._font_header,
+            height=20,
             text_color=("#374151", "#e2e8f0")
         )
-        self.lbl_header.pack(anchor="w", padx=15, pady=(12, 6))
+        self.lbl_header.pack(anchor="w", padx=15, pady=(10, 4))
 
         # 2. Badge lớn hiển thị trạng thái nổi bật
         cfg = app_config.STATUS_CONFIG["ALERT"]
@@ -54,30 +78,31 @@ class StatusPanel(ctk.CTkFrame):
             self,
             corner_radius=8,
             fg_color=cfg["badge_color"],
-            height=44
+            height=40
         )
-        self.status_badge_frame.pack(fill="x", padx=15, pady=4)
+        self.status_badge_frame.pack(fill="x", padx=15, pady=(2, 4))
         self.status_badge_frame.pack_propagate(False)
 
         self.lbl_status_badge = ctk.CTkLabel(
             self.status_badge_frame,
             text=f"{cfg['icon']}  {cfg['title']}",
-            font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
+            font=self._font_badge,
             text_color="#ffffff"
         )
         self.lbl_status_badge.pack(expand=True)
 
         # 2B. Khung hiển thị Drowsiness Score realtime từ Random Forest
         self.score_box = ctk.CTkFrame(self, corner_radius=8, fg_color=("gray90", "#0f172a"))
-        self.score_box.pack(fill="x", padx=15, pady=(6, 2))
+        self.score_box.pack(fill="x", padx=15, pady=(4, 2))
 
         self.score_top_row = ctk.CTkFrame(self.score_box, fg_color="transparent")
-        self.score_top_row.pack(fill="x", padx=12, pady=(8, 2))
+        self.score_top_row.pack(fill="x", padx=12, pady=(6, 2))
 
         self.lbl_score_title = ctk.CTkLabel(
             self.score_top_row,
             text="Drowsiness Score (Random Forest):",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=self._font_score_title,
+            height=18,
             text_color=("#374151", "#cbd5e1")
         )
         self.lbl_score_title.pack(side="left")
@@ -85,47 +110,52 @@ class StatusPanel(ctk.CTkFrame):
         self.lbl_drowsy_score = ctk.CTkLabel(
             self.score_top_row,
             text="N/A",
-            font=ctk.CTkFont(family="Consolas", size=13, weight="bold"),
+            font=self._font_score_value,
+            height=18,
             text_color=self._NA_COLOR
         )
         self.lbl_drowsy_score.pack(side="right")
 
         self.progress_drowsy_score = ctk.CTkProgressBar(self.score_box, height=8, corner_radius=4)
-        self.progress_drowsy_score.pack(fill="x", padx=12, pady=(2, 4))
+        self.progress_drowsy_score.pack(fill="x", padx=12, pady=(2, 3))
         self.progress_drowsy_score.set(0.0)
         self._default_score_bar_color = self.progress_drowsy_score.cget("progress_color")
 
         self.score_meta_row = ctk.CTkFrame(self.score_box, fg_color="transparent")
-        self.score_meta_row.pack(fill="x", padx=12, pady=(0, 8))
+        self.score_meta_row.pack(fill="x", padx=12, pady=(0, 6))
 
         self.lbl_model_debug = ctk.CTkLabel(
             self.score_meta_row,
             text="Model RF Label: N/A",
-            font=ctk.CTkFont(family="Consolas", size=11),
+            font=self._font_score_meta,
+            height=16,
             text_color=self._NA_COLOR
         )
         self.lbl_model_debug.pack(side="left")
 
-        ctk.CTkLabel(
+        self.lbl_score_note = ctk.CTkLabel(
             self.score_meta_row,
             text="Score thô RF (chưa hiệu chuẩn)",
-            font=ctk.CTkFont(family="Segoe UI", size=10),
+            font=self._font_score_note,
+            height=16,
             text_color=("#6b7280", "#64748b")
-        ).pack(side="right")
+        )
+        self.lbl_score_note.pack(side="right")
 
         # 3. Khung chi tiết: Trạng thái & Nhận xét
         self.details_box = ctk.CTkFrame(self, corner_radius=8, fg_color=("gray90", "#0f172a"))
-        self.details_box.pack(fill="x", padx=15, pady=(6, 10))
+        self.details_box.pack(fill="both", expand=True, padx=15, pady=(4, 8))
 
         # Dòng 1: Trạng thái tỉnh táo
-        self.state_row = ctk.CTkFrame(self.details_box, fg_color="transparent", height=48)
-        self.state_row.pack(fill="x", padx=12, pady=(8, 4))
+        self.state_row = ctk.CTkFrame(self.details_box, fg_color="transparent", height=38)
+        self.state_row.pack(fill="x", padx=12, pady=(6, 2))
         self.state_row.pack_propagate(False)
 
         self.lbl_state_title = ctk.CTkLabel(
             self.state_row,
             text="Trạng thái:",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=self._font_state,
+            height=18,
             text_color=("#4b5563", "#94a3b8")
         )
         self.lbl_state_title.pack(side="left")
@@ -133,8 +163,12 @@ class StatusPanel(ctk.CTkFrame):
         self.lbl_state_val = ctk.CTkLabel(
             self.state_row,
             text=cfg["status_text"],
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=(cfg["badge_color"], cfg["badge_color"])
+            font=self._font_state,
+            height=18,
+            text_color=(cfg["badge_color"], cfg["badge_color"]),
+            wraplength=224,
+            justify="left",
+            anchor="w",
         )
         self.lbl_state_val.pack(side="left", padx=(8, 0))
 
@@ -143,146 +177,171 @@ class StatusPanel(ctk.CTkFrame):
         self.separator.pack(fill="x", padx=12, pady=2)
 
         # Dòng 2: Lời đánh giá / Nhận xét trạng thái
-        self.advice_row = ctk.CTkFrame(self.details_box, fg_color="transparent", height=98)
-        self.advice_row.pack(fill="x", padx=12, pady=(4, 8))
-        self.advice_row.pack_propagate(False)
+        self.advice_row = ctk.CTkFrame(self.details_box, fg_color="transparent")
+        self.advice_row.pack(fill="both", expand=True, padx=12, pady=(2, 6))
 
         self.lbl_advice_title = ctk.CTkLabel(
             self.advice_row,
             text="Nhận xét / Lời khuyên:",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=self._font_advice_title,
+            height=18,
             text_color=("#4b5563", "#94a3b8")
         )
         self.lbl_advice_title.pack(anchor="w")
 
         self.advice_textbox = ctk.CTkTextbox(
             self.advice_row,
-            width=340,
-            height=52,
+            width=200,
+            height=36,
             corner_radius=0,
             border_width=0,
             fg_color="transparent",
             activate_scrollbars=True,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
+            font=self._font_advice,
             text_color=("#1f2937", "#e2e8f0"),
             wrap="word",
         )
-        self.advice_textbox.pack(fill="both", expand=True, pady=(3, 0))
+        self.advice_textbox.pack(fill="both", expand=True, pady=(2, 0))
         self._set_advice_text(cfg["advice_text"])
         self.advice_textbox.configure(state="disabled")
 
     @staticmethod
     def _responsive_layout(width: int, height: int) -> dict:
-        """Return bounded font and spacing values for the panel's current size."""
-        raw_scale = min(1.45, max(1.0, 0.55 * width / 430.0 + 0.45 * height / 300.0))
-        scale = round(raw_scale * 20) / 20
-        padding = round(12 * scale)
-        outer_padding = round(15 * scale)
-        available_width = width - 2 * outer_padding - 2 * padding - 12
+        """Return bounded font and spacing values for the panel's logical size."""
+        width_scale = width / 430.0
+        height_scale = height / 340.0
+        raw_scale = min(1.4, max(1.0, min(width_scale, height_scale)))
+        scale = round(raw_scale * 10) / 10
+        compact = scale == 1.0 and height < 295
+
+        padding = round(10 * scale) if compact else round(12 * scale)
+        outer_padding = round(12 * scale) if compact else round(15 * scale)
+        title_reserve = round(88 * scale)
+        available_width = width - 2 * outer_padding - 2 * padding - title_reserve - 12
         return {
             "scale": scale,
+            "compact": compact,
             "padding": padding,
             "outer_padding": outer_padding,
             "header_font": round(13 * scale),
             "badge_font": round(16 * scale),
             "score_title_font": round(12 * scale),
             "score_value_font": round(13 * scale),
+            "score_meta_font": round(11 * scale),
+            "score_note_font": round(10 * scale),
             "state_font": round(12 * scale),
             "advice_font": round(12 * scale),
-            "advice_height": round(52 * scale),
-            "state_row_height": round(48 * scale),
-            "advice_row_height": round(86 * scale),
-            "badge_height": round(44 * scale),
-            "wraplength": max(220, (available_width // 8) * 8),
+            "advice_height": 34 if compact else round(44 * scale),
+            "state_row_height": 34 if compact else round(40 * scale),
+            "badge_height": 34 if compact else round(40 * scale),
+            "wraplength": max(160, (available_width // 16) * 16),
         }
 
+    def _get_widget_scaling(self) -> float:
+        try:
+            scaling = float(ctk.ScalingTracker.get_widget_scaling(self))
+            return scaling if scaling > 0 else 1.0
+        except Exception:
+            return 1.0
+
     def _on_resize(self, event):
-        """Resize text and spacing once per distinct panel layout."""
+        """Coalesce resize events and update layout in logical coordinates."""
         if event.width < 100 or event.height < 100:
             return
 
-        size_bucket = (event.width // 8, event.height // 16)
+        scaling = self._get_widget_scaling()
+        logical_w = max(1, round(event.width / scaling))
+        logical_h = max(1, round(event.height / scaling))
+
+        size_bucket = (logical_w // 8, logical_h // 16)
         if size_bucket == self._last_responsive_size_bucket:
             return
         self._last_responsive_size_bucket = size_bucket
+        self._pending_resize_size = (logical_w, logical_h)
 
-        layout = self._responsive_layout(event.width, event.height)
+        if self._resize_after_id is None:
+            self._resize_after_id = self.after_idle(self._flush_pending_resize)
+
+    def _flush_pending_resize(self):
+        self._resize_after_id = None
+        if self._pending_resize_size is None:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+
+        logical_w, logical_h = self._pending_resize_size
+        self._apply_responsive_layout(logical_w, logical_h)
+
+    @staticmethod
+    def _set_font_size(font_obj: ctk.CTkFont, size: int):
+        if font_obj.cget("size") != size:
+            font_obj.configure(size=size)
+
+    def _apply_responsive_layout(self, width: int, height: int):
+        layout = self._responsive_layout(width, height)
         signature = tuple(sorted(layout.items()))
         if signature == self._last_responsive_signature:
             return
         self._last_responsive_signature = signature
 
+        layout_key = tuple((k, v) for k, v in signature if k != "wraplength")
+        if layout_key == self._last_layout_key:
+            self.lbl_state_val.configure(wraplength=layout["wraplength"])
+            return
+        self._last_layout_key = layout_key
+
         scale = layout["scale"]
+        compact = layout["compact"]
         padding = layout["padding"]
         outer_padding = layout["outer_padding"]
 
-        self.lbl_header.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["header_font"], weight="bold")
-        )
-        self.lbl_header.pack_configure(
-            padx=outer_padding,
-            pady=(round(12 * scale), round(6 * scale)),
-        )
+        self._set_font_size(self._font_header, layout["header_font"])
+        self._set_font_size(self._font_badge, layout["badge_font"])
+        self._set_font_size(self._font_score_title, layout["score_title_font"])
+        self._set_font_size(self._font_score_value, layout["score_value_font"])
+        self._set_font_size(self._font_score_meta, layout["score_meta_font"])
+        self._set_font_size(self._font_score_note, layout["score_note_font"])
+        self._set_font_size(self._font_state, layout["state_font"])
+        self._set_font_size(self._font_advice_title, layout["advice_font"])
+        self._set_font_size(self._font_advice, layout["advice_font"])
+
+        header_pady = (6, 2) if compact else (round(10 * scale), round(4 * scale))
+        badge_pady = (2, 2) if compact else (round(2 * scale), round(4 * scale))
+        score_pady = (2, 2) if compact else (round(4 * scale), round(2 * scale))
+        score_top_pady = (4, 1) if compact else (round(6 * scale), round(2 * scale))
+        progress_pady = (1, 2) if compact else (round(2 * scale), round(3 * scale))
+        score_meta_pady = (0, 4) if compact else (0, round(6 * scale))
+        details_pady = (2, 6) if compact else (round(4 * scale), round(8 * scale))
+        state_pady = (4, 1) if compact else (round(6 * scale), round(2 * scale))
+        advice_pady = (1, 4) if compact else (round(2 * scale), round(6 * scale))
+
+        self.lbl_header.configure(height=round(20 * scale))
+        self.lbl_header.pack_configure(padx=outer_padding, pady=header_pady)
         self.status_badge_frame.configure(height=layout["badge_height"])
-        self.status_badge_frame.pack_configure(padx=outer_padding, pady=round(4 * scale))
-        self.lbl_status_badge.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["badge_font"], weight="bold")
-        )
+        self.status_badge_frame.pack_configure(padx=outer_padding, pady=badge_pady)
 
-        self.score_box.pack_configure(
-            padx=outer_padding,
-            pady=(round(6 * scale), round(2 * scale)),
-        )
-        self.score_top_row.pack_configure(
-            padx=padding,
-            pady=(round(8 * scale), round(2 * scale)),
-        )
-        self.lbl_score_title.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["score_title_font"], weight="bold")
-        )
-        self.lbl_drowsy_score.configure(
-            font=ctk.CTkFont(family="Consolas", size=layout["score_value_font"], weight="bold")
-        )
-        self.progress_drowsy_score.configure(height=round(8 * scale))
-        self.progress_drowsy_score.pack_configure(
-            padx=padding,
-            pady=(round(2 * scale), round(4 * scale)),
-        )
-        self.score_meta_row.pack_configure(
-            padx=padding,
-            pady=(0, round(8 * scale)),
-        )
+        self.score_box.pack_configure(padx=outer_padding, pady=score_pady)
+        self.lbl_score_title.configure(height=round(18 * scale))
+        self.lbl_drowsy_score.configure(height=round(18 * scale))
+        self.score_top_row.pack_configure(padx=padding, pady=score_top_pady)
+        self.progress_drowsy_score.configure(height=6 if compact else round(8 * scale))
+        self.progress_drowsy_score.pack_configure(padx=padding, pady=progress_pady)
+        self.lbl_model_debug.configure(height=round(16 * scale))
+        self.lbl_score_note.configure(height=round(16 * scale))
+        self.score_meta_row.pack_configure(padx=padding, pady=score_meta_pady)
 
-        self.details_box.pack_configure(
-            padx=outer_padding,
-            pady=(round(6 * scale), round(10 * scale)),
-        )
-        self.state_row.pack_configure(
-            padx=padding,
-            pady=(round(8 * scale), round(4 * scale)),
-        )
+        self.details_box.pack_configure(padx=outer_padding, pady=details_pady)
         self.state_row.configure(height=layout["state_row_height"])
-        self.lbl_state_title.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["state_font"], weight="bold")
-        )
-        self.lbl_state_val.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["state_font"], weight="bold"),
-            wraplength=layout["wraplength"],
-        )
+        self.state_row.pack_configure(padx=padding, pady=state_pady)
+        self.lbl_state_title.configure(height=round(18 * scale))
+        self.lbl_state_val.configure(wraplength=layout["wraplength"])
         self.lbl_state_val.pack_configure(padx=(round(8 * scale), 0))
-        self.separator.pack_configure(padx=padding, pady=round(2 * scale))
-        self.advice_row.pack_configure(
-            padx=padding,
-            pady=(round(4 * scale), round(8 * scale)),
-        )
-        self.advice_row.configure(height=layout["advice_row_height"])
-        self.lbl_advice_title.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["advice_font"], weight="bold")
-        )
-        self.advice_textbox.configure(
-            font=ctk.CTkFont(family="Segoe UI", size=layout["advice_font"]),
-            height=layout["advice_height"],
-        )
+        self.separator.pack_configure(padx=padding, pady=1 if compact else round(2 * scale))
+        self.lbl_advice_title.configure(height=round(18 * scale))
+        self.advice_row.pack_configure(padx=padding, pady=advice_pady)
 
     # ==========================================================================
     # CÁC PHƯƠNG THỨC PUBLIC API

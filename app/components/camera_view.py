@@ -29,6 +29,7 @@ class CameraView(ctk.CTkFrame):
 
         self.is_camera_on = False
         self._image_reference = None
+        self._has_placeholder_text = True
 
         self._build_ui()
 
@@ -70,6 +71,8 @@ class CameraView(ctk.CTkFrame):
         self.video_container = ctk.CTkFrame(
             self,
             corner_radius=10,
+            width=480,
+            height=360,
             fg_color=("gray85", "#0f172a"),
             border_width=1,
             border_color=("gray75", "#334155")
@@ -77,6 +80,7 @@ class CameraView(ctk.CTkFrame):
         self.video_container.grid(row=1, column=0, sticky="nsew", padx=15, pady=6)
         self.video_container.grid_rowconfigure(0, weight=1)
         self.video_container.grid_columnconfigure(0, weight=1)
+        self.video_container.grid_propagate(False)
 
         self.video_label = ctk.CTkLabel(self.video_container, text="")
         self.video_label.grid(row=0, column=0, sticky="nsew")
@@ -201,8 +205,6 @@ class CameraView(ctk.CTkFrame):
         )
         self.lbl_csv_status.pack(side="right")
 
-        self.video_container.grid_propagate(False)
-
     # ==========================================================================
     # CÁC PHƯƠNG THỨC PUBLIC API CHO GUI / CONTROLLER
     # ==========================================================================
@@ -238,6 +240,13 @@ class CameraView(ctk.CTkFrame):
             )
             self._render_placeholder()
 
+    def _get_widget_scaling(self) -> float:
+        try:
+            scaling = float(ctk.ScalingTracker.get_widget_scaling(self.video_label))
+            return scaling if scaling > 0 else 1.0
+        except Exception:
+            return 1.0
+
     def update_frame(self, cv_image):
         """
         Cập nhật một khung hình camera lên giao diện.
@@ -251,24 +260,41 @@ class CameraView(ctk.CTkFrame):
 
             container_w = self.video_container.winfo_width() - 8
             container_h = self.video_container.winfo_height() - 8
+            scaling = self._get_widget_scaling()
 
+            orig_h, orig_w = cv_image.shape[:2]
             if container_w > 50 and container_h > 50:
-                orig_h, orig_w = cv_image.shape[:2]
                 scale = min(container_w / orig_w, container_h / orig_h)
-                new_w = max(1, int(orig_w * scale))
-                new_h = max(1, int(orig_h * scale))
-
-                # Resize bằng OpenCV siêu nhanh
-                resized_bgr = cv2.resize(cv_image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-                rgb_image = cv2.cvtColor(resized_bgr, cv2.COLOR_BGR2RGB)
-                pil_image = Image.fromarray(rgb_image)
+                logical_w = max(1, int((orig_w * scale) / scaling))
+                logical_h = max(1, int((orig_h * scale) / scaling))
             else:
-                rgb_image = cv2.cvtColor(cv_image, cv2.COLOR_BGR2RGB)
-                pil_image = Image.fromarray(rgb_image)
+                logical_w = max(1, int(orig_w / scaling))
+                logical_h = max(1, int(orig_h / scaling))
 
-            ctk_image = ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=(pil_image.width, pil_image.height))
+            # Resize once in OpenCV to the exact physical pixel size CTkImage expects
+            # so CTkImage never double-scales or runs slow PIL resampling per frame.
+            target_w = max(1, round(logical_w * scaling))
+            target_h = max(1, round(logical_h * scaling))
+
+            if target_w * target_h <= orig_w * orig_h:
+                resized_bgr = cv2.resize(cv_image, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                rgb_image = cv2.cvtColor(resized_bgr, cv2.COLOR_BGR2RGB)
+            else:
+                rgb_small = cv2.cvtColor(cv_image, cv2.COLOR_BGR2RGB)
+                rgb_image = cv2.resize(rgb_small, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+
+            pil_image = Image.fromarray(rgb_image)
+            ctk_image = ctk.CTkImage(
+                light_image=pil_image,
+                dark_image=pil_image,
+                size=(logical_w, logical_h),
+            )
             self._image_reference = ctk_image
-            self.video_label.configure(image=ctk_image, text="")
+            if self._has_placeholder_text:
+                self.video_label.configure(image=ctk_image, text="")
+                self._has_placeholder_text = False
+            else:
+                self.video_label.configure(image=ctk_image)
         except Exception as e:
             print(f"[CameraView Error] update_frame: {e}")
 
@@ -311,8 +337,9 @@ class CameraView(ctk.CTkFrame):
         draw.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill="#64748b")
         draw.line([cx - 55, cy + 35, cx + 55, cy - 35], fill="#ef4444", width=4)
 
-        ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(w, h))
+        ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(380, 285))
         self._image_reference = ctk_img
+        self._has_placeholder_text = True
         self.video_label.configure(
             image=ctk_img,
             text="Camera đang tắt\nNhấn 'BẬT CAMERA' để bắt đầu giám sát",

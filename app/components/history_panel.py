@@ -66,10 +66,13 @@ class HistoryPanel(ctk.CTkFrame):
         self.history_scroll = ctk.CTkScrollableFrame(
             self,
             corner_radius=8,
-            fg_color=("gray90", "#0f172a")
+            fg_color=("gray90", "#0f172a"),
+            height=80,
         )
         self.history_scroll.grid(row=1, column=0, sticky="nsew", padx=15, pady=(4, 12))
         self.history_scroll.grid_columnconfigure(0, weight=1)
+        if hasattr(self.history_scroll, "_scrollbar"):
+            self.history_scroll._scrollbar.configure(height=60)
 
     # ==========================================================================
     # CÁC PHƯƠNG THỨC PUBLIC API
