@@ -193,6 +193,8 @@ Giao diện gồm 3 phần chính:
 - **Bắt đầu:** Nhấn **`▶ BẬT CAMERA`**. Hệ thống tự động reset bộ đệm AI, máy trạng thái, bộ đếm ngáp và tạo file log CSV mới sau khi nhận frame đầu tiên.
 - **Dừng:** Nhấn **`⏹ TẮT CAMERA`** (hoặc bấm nút đóng cửa sổ `[X]`). Hệ thống sẽ dừng luồng camera, tắt âm thanh đang phát và đóng file log CSV an toàn.
 
+- **Lưu ý:** Camera nên để ở góc hướng từ dưới lên cổ 1 góc 45 độ (nếu để ngang mặt hoặc cao hơn thì khi cúi đầu xuống camera sẽ không thể xác định được khuôn mặt)
+
 ### 3. Cách hệ thống phát hiện dấu hiệu buồn ngủ
 
 1. Mỗi frame có khuôn mặt hợp lệ sẽ trích xuất 5 giá trị (`ear`, `mar`, `pitch`, `yaw`, `roll`) và đưa vào bộ đệm trượt `30` frame.
