@@ -18,25 +18,28 @@ class CameraView(ctk.CTkFrame):
     - Nhãn thông số kỹ thuật (Resolution, FPS).
     """
 
-    def __init__(self, parent, on_toggle_camera=None, on_test_status=None, **kwargs):
+    def __init__(self, parent, on_toggle_camera=None, on_test_status=None, on_event_label_change=None, **kwargs):
         kwargs.setdefault("corner_radius", 12)
         kwargs.setdefault("fg_color", ("gray95", "#1e293b"))
         super().__init__(parent, **kwargs)
 
         self.on_toggle_camera = on_toggle_camera
         self.on_test_status = on_test_status
+        self.on_event_label_change = on_event_label_change
 
         self.is_camera_on = False
         self._image_reference = None
 
         self._build_ui()
 
-    def set_callbacks(self, on_toggle_camera=None, on_test_status=None):
+    def set_callbacks(self, on_toggle_camera=None, on_test_status=None, on_event_label_change=None):
         """Thiết lập các hàm callback nhận sự kiện từ bên ngoài."""
         if on_toggle_camera:
             self.on_toggle_camera = on_toggle_camera
         if on_test_status:
             self.on_test_status = on_test_status
+        if on_event_label_change:
+            self.on_event_label_change = on_event_label_change
 
     def _build_ui(self):
         """Khởi tạo các thành phần giao diện của CameraView."""
@@ -99,22 +102,22 @@ class CameraView(ctk.CTkFrame):
         )
         self.btn_toggle_camera.pack(fill="x", pady=(0, 10))
 
-        # Khung phụ: Nút Test nhanh & Thông số
+        # Khung phụ: Demo trạng thái & thông số
         bottom_meta = ctk.CTkFrame(controls_bar, fg_color="transparent")
         bottom_meta.pack(fill="x")
 
         test_group = ctk.CTkFrame(bottom_meta, fg_color="transparent")
         test_group.pack(side="left")
 
-        test_hint = ctk.CTkLabel(
+        self.lbl_demo_hint = ctk.CTkLabel(
             test_group,
-            text="Test nhanh:",
+            text="Demo trạng thái:",
             font=ctk.CTkFont(size=11),
             text_color=("#6b7280", "#94a3b8")
         )
-        test_hint.pack(side="left", padx=(0, 6))
+        self.lbl_demo_hint.pack(side="left", padx=(0, 6))
 
-        btn_test_alert = ctk.CTkButton(
+        self.btn_demo_alert = ctk.CTkButton(
             test_group,
             text="🟢 Alert",
             width=70,
@@ -124,9 +127,9 @@ class CameraView(ctk.CTkFrame):
             hover_color="#047857",
             command=lambda: self._handle_test_status("ALERT")
         )
-        btn_test_alert.pack(side="left", padx=2)
+        self.btn_demo_alert.pack(side="left", padx=2)
 
-        btn_test_warn = ctk.CTkButton(
+        self.btn_demo_warning = ctk.CTkButton(
             test_group,
             text="⚠️ Warn",
             width=70,
@@ -136,9 +139,9 @@ class CameraView(ctk.CTkFrame):
             hover_color="#b45309",
             command=lambda: self._handle_test_status("WARNING")
         )
-        btn_test_warn.pack(side="left", padx=2)
+        self.btn_demo_warning.pack(side="left", padx=2)
 
-        btn_test_drowsy = ctk.CTkButton(
+        self.btn_demo_drowsy = ctk.CTkButton(
             test_group,
             text="🚨 Drowsy",
             width=70,
@@ -148,7 +151,12 @@ class CameraView(ctk.CTkFrame):
             hover_color="#b91c1c",
             command=lambda: self._handle_test_status("DROWSY")
         )
-        btn_test_drowsy.pack(side="left", padx=2)
+        self.btn_demo_drowsy.pack(side="left", padx=2)
+        self.demo_buttons = (
+            self.btn_demo_alert,
+            self.btn_demo_warning,
+            self.btn_demo_drowsy,
+        )
 
         # Thông số kỹ thuật
         self.lbl_cam_meta = ctk.CTkLabel(
@@ -158,6 +166,41 @@ class CameraView(ctk.CTkFrame):
             text_color=("#6b7280", "#94a3b8")
         )
         self.lbl_cam_meta.pack(side="right")
+
+        # Khung chọn nhãn tình huống test (chỉ phục vụ ghi log CSV) & trạng thái file CSV
+        log_bar = ctk.CTkFrame(controls_bar, fg_color="transparent")
+        log_bar.pack(fill="x", pady=(8, 0))
+
+        event_group = ctk.CTkFrame(log_bar, fg_color="transparent")
+        event_group.pack(side="left")
+
+        ctk.CTkLabel(
+            event_group,
+            text="Nhãn test (CSV):",
+            font=ctk.CTkFont(size=11),
+            text_color=("#6b7280", "#94a3b8")
+        ).pack(side="left", padx=(0, 6))
+
+        self.event_label_var = ctk.StringVar(value=app_config.DEFAULT_EVENT_LABEL)
+        self.event_label_menu = ctk.CTkOptionMenu(
+            event_group,
+            values=list(app_config.EVENT_LABELS),
+            variable=self.event_label_var,
+            command=self._handle_event_label_change,
+            width=135,
+            height=26,
+            font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
+        )
+        self.event_label_menu.pack(side="left")
+
+        self.lbl_csv_status = ctk.CTkLabel(
+            log_bar,
+            text="CSV Log: Chưa ghi",
+            font=ctk.CTkFont(family="Consolas", size=11),
+            text_color=("#6b7280", "#94a3b8")
+        )
+        self.lbl_csv_status.pack(side="right")
+
         self.video_container.grid_propagate(False)
 
     # ==========================================================================
@@ -166,6 +209,9 @@ class CameraView(ctk.CTkFrame):
     def set_camera_state(self, is_running: bool):
         """Cập nhật giao diện khi camera bật hoặc tắt."""
         self.is_camera_on = is_running
+        demo_button_state = "disabled" if is_running else "normal"
+        for button in self.demo_buttons:
+            button.configure(state=demo_button_state)
 
         if is_running:
             self.btn_toggle_camera.configure(
@@ -232,6 +278,14 @@ class CameraView(ctk.CTkFrame):
             text=f"Res: {app_config.CAMERA_WIDTH}x{app_config.CAMERA_HEIGHT} | FPS: {fps:.1f}"
         )
 
+    def set_csv_log_status(self, text: str):
+        """Cập nhật trạng thái file log CSV của phiên hiện tại."""
+        self.lbl_csv_status.configure(text=text)
+
+    def get_selected_event_label(self) -> str:
+        """Lấy nhãn tình huống kiểm thử đang chọn trên giao diện."""
+        return self.event_label_var.get()
+
     # ==========================================================================
     # CÁC TIỆN ÍCH NỘI BỘ VÀ XỬ LÝ SỰ KIỆN
     # ==========================================================================
@@ -276,3 +330,7 @@ class CameraView(ctk.CTkFrame):
     def _handle_test_status(self, level):
         if self.on_test_status:
             self.on_test_status(level)
+
+    def _handle_event_label_change(self, label: str):
+        if self.on_event_label_change:
+            self.on_event_label_change(label)

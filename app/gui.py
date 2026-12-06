@@ -143,7 +143,8 @@ class DrowsinessGUI(ctk.CTk):
         self.camera_view = CameraView(
             left_container,
             on_toggle_camera=self._on_toggle_camera,
-            on_test_status=self._on_test_status
+            on_test_status=self._on_test_status,
+            on_event_label_change=self._on_event_label_change,
         )
         self.camera_view.grid(row=0, column=0, sticky="nsew")
 
@@ -169,7 +170,7 @@ class DrowsinessGUI(ctk.CTk):
 
         # Nhúng StatusPanel
         self.status_panel = StatusPanel(status_wrapper, fg_color="transparent", border_width=0)
-        self.status_panel.pack(fill="x", padx=0, pady=0)
+        self.status_panel.pack(fill="both", expand=True, padx=0, pady=0)
 
         # Nhúng MetricsPanel ngay dưới thông tin nhận xét của StatusPanel
         self.metrics_panel = MetricsPanel(status_wrapper)
@@ -184,7 +185,6 @@ class DrowsinessGUI(ctk.CTk):
 
         # Thêm 2 bản ghi log ban đầu tượng trưng
         self.history_panel.add_log("ALERT", "Hệ thống AI đã khởi tạo thành công. Sẵn sàng giám sát.")
-        self.history_panel.add_log("WARNING", "Phát hiện chớp mắt dài hơn bình thường (EAR = 0.23).")
 
     def _create_footer(self):
         """Tạo thanh thông báo trạng thái dưới cùng."""
@@ -226,9 +226,44 @@ class DrowsinessGUI(ctk.CTk):
         """Cập nhật thông tin thẻ trạng thái."""
         self.status_panel.update_status(status_type, status_text, advice_text)
 
-    def update_metrics(self, ear=None, mar=None, ear_color=None, mar_color=None):
-        """Cập nhật chỉ số EAR và MAR."""
-        self.metrics_panel.update_metrics(ear=ear, mar=mar, ear_color=ear_color, mar_color=mar_color)
+    def update_drowsiness_score(self, score=None, model_label=None, color=None):
+        """Cập nhật Drowsiness Score realtime và nhãn model Random Forest."""
+        self.status_panel.update_drowsiness_score(score=score, model_label=model_label, color=color)
+
+    def set_csv_log_status(self, text: str):
+        """Cập nhật trạng thái ghi log CSV trên CameraView."""
+        self.camera_view.set_csv_log_status(text)
+
+    def get_event_label(self) -> str:
+        """Lấy nhãn tình huống kiểm thử đang chọn trên GUI."""
+        return self.camera_view.get_selected_event_label()
+
+    def update_metrics(
+        self,
+        ear=None,
+        mar=None,
+        ear_color=None,
+        mar_color=None,
+        pitch=None,
+        yaw=None,
+        roll=None,
+        pitch_color=None,
+        yaw_color=None,
+        roll_color=None,
+    ):
+        """Cập nhật các chỉ số EAR, MAR, Pitch, Yaw, Roll."""
+        self.metrics_panel.update_metrics(
+            ear=ear,
+            mar=mar,
+            ear_color=ear_color,
+            mar_color=mar_color,
+            pitch=pitch,
+            yaw=yaw,
+            roll=roll,
+            pitch_color=pitch_color,
+            yaw_color=yaw_color,
+            roll_color=roll_color,
+        )
 
     def add_alert_log(self, level, message, timestamp=None):
         """Thêm một dòng nhật ký vào lịch sử cảnh báo."""
@@ -272,6 +307,11 @@ class DrowsinessGUI(ctk.CTk):
         """Chuyển tiếp sự kiện nhấn nút Xóa lịch sử tới Controller."""
         if self.controller:
             self.controller.clear_history()
+
+    def _on_event_label_change(self, label: str):
+        """Chuyển tiếp nhãn tình huống kiểm thử mới tới Controller."""
+        if self.controller and hasattr(self.controller, "set_event_label"):
+            self.controller.set_event_label(label)
 
     def _on_window_closing(self):
         """
