@@ -3,7 +3,9 @@ from unittest.mock import patch
 
 import customtkinter as ctk
 
+from app import app_config
 from app.components.status_panel import StatusPanel
+from app.gui import DrowsinessGUI
 
 
 class TestStatusPanelResponsiveLayout(unittest.TestCase):
@@ -102,10 +104,11 @@ class TestStatusPanelResponsiveLayout(unittest.TestCase):
         self.assertGreaterEqual(fullscreen_wraplength, large_wraplength)
 
         self.root.attributes("-fullscreen", False)
+        scaling = ctk.ScalingTracker.get_widget_scaling(self.panel) or 1.0
         for width, height in ((520, 420), (900, 700), (640, 500), (1024, 768), (390, 420)):
             self.root.geometry(f"{width}x{height}")
             self.root.update()
-            self.assertEqual(self.panel.winfo_width(), width)
+            self.assertEqual(self.panel.winfo_width(), round(width * scaling))
             self.assertGreater(self.panel.advice_textbox.winfo_width(), 0)
         self.assertEqual(
             self.panel.lbl_status_badge.cget("font").cget("size"),
@@ -149,6 +152,73 @@ class TestStatusPanelResponsiveLayout(unittest.TestCase):
             "Dừng xe an toàn",
             self.panel.advice_textbox.get("1.0", "end-1c"),
         )
+
+
+class TestFullGUIResizeVisibility(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.gui = DrowsinessGUI()
+            cls.gui.update()
+        except Exception as exc:
+            if hasattr(cls, "gui"):
+                cls.gui.destroy()
+            raise unittest.SkipTest(f"Tkinter display not available: {exc}")
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "gui") and cls.gui is not None:
+            cls.gui.destroy()
+
+    def _assert_right_column_visible(self):
+        sp = self.gui.status_panel
+        mp = self.gui.metrics_panel
+        hp = self.gui.history_panel
+
+        self.assertGreaterEqual(sp.advice_textbox.winfo_height(), sp.advice_textbox.winfo_reqheight())
+        self.assertGreater(sp.advice_textbox.winfo_width(), 100)
+        self.assertGreaterEqual(sp.lbl_state_val.winfo_height(), sp.lbl_state_val.winfo_reqheight())
+        self.assertGreaterEqual(mp.winfo_height(), mp.winfo_reqheight())
+        self.assertGreater(hp.winfo_height(), 50)
+
+    def test_right_column_stays_unclipped_across_resolutions_and_fullscreen(self):
+        for geom in ("1280x720", "1024x600", "1366x768", "1280x720"):
+            self.gui.geometry(geom)
+            self.gui.update()
+            for level in app_config.STATUS_CONFIG:
+                self.gui.update_status(level)
+                self.gui.update_idletasks()
+                self._assert_right_column_visible()
+
+        self.gui.attributes("-fullscreen", True)
+        self.gui.update()
+        self._assert_right_column_visible()
+
+        self.gui.attributes("-fullscreen", False)
+        self.gui.geometry("1280x720")
+        self.gui.update()
+        self._assert_right_column_visible()
+
+    def test_camera_frame_fits_viewport_without_dpi_zoom_crop(self):
+        import numpy as np
+
+        self.gui.camera_view.set_camera_state(True)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        for is_fullscreen in (False, True, False):
+            self.gui.attributes("-fullscreen", is_fullscreen)
+            if not is_fullscreen:
+                self.gui.geometry("1280x720")
+            self.gui.update()
+            self.gui.camera_view.update_frame(frame)
+            vc = self.gui.camera_view.video_container
+            ref = self.gui.camera_view._image_reference
+            scaling = ctk.ScalingTracker.get_widget_scaling(vc) or 1.0
+            rendered_w, rendered_h = ref._get_scaled_size(scaling)
+            self.assertLessEqual(rendered_w, vc.winfo_width())
+            self.assertLessEqual(rendered_h, vc.winfo_height())
+
+        self.gui.camera_view.set_camera_state(False)
 
 
 if __name__ == "__main__":
