@@ -67,6 +67,7 @@ class AppController:
         self.last_logged_status = None
         self.last_alert_time = 0.0
         self.alert_cooldown = 5.0
+        self._is_clearing_history = False
 
         # CameraWorker và queue
         self._camera_worker: Optional[CameraWorker] = None
@@ -993,10 +994,20 @@ class AppController:
         return True
 
     def clear_history(self):
-        """Xóa toàn bộ lịch sử cảnh báo."""
-        if self.gui:
-            self.gui.clear_alert_history()
-            self.gui.set_footer_status("● Lịch sử cảnh báo đã được làm sạch.")
+        """Xóa toàn bộ lịch sử cảnh báo trên GUI một cách an toàn."""
+        if self._is_clearing_history:
+            return
+        self._is_clearing_history = True
+        try:
+            if self.gui:
+                self.gui.clear_alert_history()
+                self.gui.set_footer_status("● Lịch sử cảnh báo đã được làm sạch.")
+        except tkinter.TclError:
+            logger.debug("GUI was unavailable while clearing alert history")
+        except Exception:
+            logger.exception("Failed to clear alert history")
+        finally:
+            self._is_clearing_history = False
 
     # ==========================================================================
     # QUẢN LÝ VÒNG ĐỜI
