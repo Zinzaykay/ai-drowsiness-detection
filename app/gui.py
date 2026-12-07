@@ -8,6 +8,8 @@ Module cửa sổ chính (GUI) của hệ thống AI Drowsiness Detection System
 """
 
 from datetime import datetime
+import threading
+import tkinter
 import customtkinter as ctk
 
 from app import app_config
@@ -269,15 +271,45 @@ class DrowsinessGUI(ctk.CTk):
 
     def add_alert_log(self, level, message, timestamp=None):
         """Thêm một dòng nhật ký vào lịch sử cảnh báo."""
-        self.history_panel.add_log(level, message, timestamp)
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self.after(0, lambda: self.add_alert_log(level, message, timestamp))
+            except tkinter.TclError:
+                pass
+            return
+        try:
+            if self.winfo_exists():
+                self.history_panel.add_log(level, message, timestamp)
+        except tkinter.TclError:
+            pass
 
     def clear_alert_history(self):
         """Xóa toàn bộ các dòng nhật ký trong lịch sử cảnh báo."""
-        self.history_panel.clear_logs()
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self.after(0, self.clear_alert_history)
+            except tkinter.TclError:
+                pass
+            return
+        try:
+            if self.winfo_exists():
+                self.history_panel.clear_logs()
+        except tkinter.TclError:
+            pass
 
     def set_footer_status(self, text: str):
         """Cập nhật dòng thông báo trạng thái dưới footer."""
-        self.lbl_footer_status.configure(text=text)
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self.after(0, lambda: self.set_footer_status(text))
+            except tkinter.TclError:
+                pass
+            return
+        try:
+            if self.winfo_exists() and self.lbl_footer_status.winfo_exists():
+                self.lbl_footer_status.configure(text=text)
+        except tkinter.TclError:
+            pass
 
     # ==========================================================================
     # CÁC TIỆN ÍCH NỘI BỘ VÀ EVENT HANDLERS
@@ -307,8 +339,11 @@ class DrowsinessGUI(ctk.CTk):
 
     def _on_clear_history(self):
         """Chuyển tiếp sự kiện nhấn nút Xóa lịch sử tới Controller."""
-        if self.controller:
-            self.controller.clear_history()
+        try:
+            if self.controller:
+                self.controller.clear_history()
+        except tkinter.TclError:
+            pass
 
     def _on_event_label_change(self, label: str):
         """Chuyển tiếp nhãn tình huống kiểm thử mới tới Controller."""

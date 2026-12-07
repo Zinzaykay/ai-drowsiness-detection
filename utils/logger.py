@@ -46,7 +46,7 @@ class SessionCSVLogger:
     def __init__(self, sessions_dir: Optional[Path | str] = None):
         self.sessions_dir = Path(sessions_dir) if sessions_dir is not None else Path(app_config.SESSION_LOGS_DIR)
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._queue: Optional[queue.Queue] = None
         self._writer_thread: Optional[threading.Thread] = None
         self._file_handle = None
@@ -58,12 +58,14 @@ class SessionCSVLogger:
     @property
     def is_active(self) -> bool:
         """Trả về True nếu đang có phiên ghi log hoạt động."""
-        return self._is_active
+        with self._lock:
+            return self._is_active
 
     @property
     def current_file_path(self) -> Optional[Path]:
         """Đường dẫn file CSV của phiên hiện tại (hoặc None nếu chưa mở)."""
-        return self._current_file_path
+        with self._lock:
+            return self._current_file_path
 
     def _build_unique_session_path(self, session_time: Optional[datetime] = None) -> Path:
         """Tạo đường dẫn session_YYYYMMDD_HHMMSS.csv không trùng lặp/ghi đè."""
@@ -139,33 +141,34 @@ class SessionCSVLogger:
 
         :return: True nếu đã đẩy vào hàng đợi thành công, False nếu chưa có phiên hoạt động.
         """
-        if not self._is_active or self._queue is None:
-            return False
+        with self._lock:
+            if not self._is_active or self._queue is None:
+                return False
 
-        now_dt = datetime.now()
-        timestamp_str = now_dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        elapsed = max(0.0, time.monotonic() - self._session_start_monotonic)
+            now_dt = datetime.now()
+            timestamp_str = now_dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            elapsed = max(0.0, time.monotonic() - self._session_start_monotonic)
 
-        row = (
-            timestamp_str,
-            f"{elapsed:.3f}",
-            self._format_float(drowsy_score, decimals=4),
-            predicted_label if predicted_label else "",
-            self._format_float(ear, decimals=4),
-            self._format_float(mar, decimals=4),
-            self._format_float(pitch, decimals=2),
-            self._format_float(yaw, decimals=2),
-            self._format_float(roll, decimals=2),
-            str(current_state or "ALERT"),
-            str(event_label or app_config.DEFAULT_EVENT_LABEL),
-            bool(face_detected),
-        )
+            row = (
+                timestamp_str,
+                f"{elapsed:.3f}",
+                self._format_float(drowsy_score, decimals=4),
+                predicted_label if predicted_label else "",
+                self._format_float(ear, decimals=4),
+                self._format_float(mar, decimals=4),
+                self._format_float(pitch, decimals=2),
+                self._format_float(yaw, decimals=2),
+                self._format_float(roll, decimals=2),
+                str(current_state or "ALERT"),
+                str(event_label or app_config.DEFAULT_EVENT_LABEL),
+                bool(face_detected),
+            )
 
-        try:
-            self._queue.put_nowait(row)
-            return True
-        except Exception:
-            return False
+            try:
+                self._queue.put_nowait(row)
+                return True
+            except Exception:
+                return False
 
     def _writer_loop(self) -> None:
         """Luồng nền ghi các bản ghi từ queue ra file CSV và flush định kỳ."""
